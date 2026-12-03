@@ -1,0 +1,424 @@
+
+name: OS Vision ARM - Stage 2
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/stage2.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+
+      - name: Install build tools
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          sudo apt-get update
+          sudo apt-get install -y qemu-efi-aarch64 patchelf
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Download Android QEMU build system
+        run: |
+          git clone --depth 1 https://github.com/termux/termux-packages.git
+
+      - name: Compile real QEMU for Android ARM64
+        run: |
+          cd termux-packages
+          ./scripts/run-docker.sh -d bash -c '
+            set -e
+            ./build-package.sh -I -a aarch64 qemu-system-x86-64-headless
+            tar -cf osvision-libs.tar \
+              -C /data/data/com.termux/files/usr lib
+          '
+
+      - name: Extract native emulator
+        run: |
+          mkdir -p native deps
+          DEB=$(find termux-packages \
+            -name 'qemu-system-aarch64-headless_*aarch64.deb' \
+            -print -quit)
+          test -n "$DEB"
+          dpkg-deb -x "$DEB" native
+          tar -xf termux-packages/osvision-libs.tar -C deps
+
+          QEMU=$(find native -type f \
+            -name qemu-system-aarch64 -print -quit)
+          test -n "$QEMU"
+          cp "$QEMU" native/qemu-engine
+          file native/qemu-engine
+          readelf -h native/qemu-engine
+          readelf -l native/qemu-engine
+
+      - name: Generate Android project
+        run: |
+          mkdir -p app/src/main/java/com/osvision/arm
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          mkdir -p app/src/main/assets
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = 'OSVisionARM'
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.8.2'
+          }
+          android {
+              namespace 'com.osvision.arm'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'com.osvision.arm'
+                  minSdk 26
+                  targetSdk 35
+                  versionCode 1
+                  versionName '1.0-alpha'
+              }
+              packaging {
+                  jniLibs {
+                      useLegacyPackaging = true
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <application
+                  android:label="OS Vision ARM"
+                  android:extractNativeLibs="true"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+      - name: Package QEMU native libraries
+        run: |
+          python3 <<'PY'
+          import pathlib
+          import shutil
+          import subprocess
+
+          dest = pathlib.Path("app/src/main/jniLibs/arm64-v8a")
+          libs = pathlib.Path("deps/lib")
+          system = {
+              "libc.so", "libm.so", "libdl.so",
+              "liblog.so", "libandroid.so", "libz.so",
+              "libEGL.so", "libGLESv2.so", "libOpenSLES.so"
+          }
+          seen = {}
+
+          def cmd(*args):
+              return subprocess.check_output(args, text=True).strip()
+
+          def package(source, name):
+              target = dest / name
+              if name in seen:
+                  return
+              seen[name] = source
+              shutil.copyfile(source, target)
+              target.chmod(0o755)
+
+              needed = cmd("patchelf", "--print-needed", str(target))
+              for dep in needed.splitlines():
+                  if dep in system:
+                      continue
+                  source_dep = libs / dep
+                  if not source_dep.exists():
+                      raise RuntimeError("Missing dependency: " + dep)
+                  newname = dep if dep.endswith(".so") else dep + ".so"
+                  package(source_dep, newname)
+                  if newname != dep:
+                      cmd("patchelf", "--replace-needed",
+                          dep, newname, str(target))
+
+              cmd("patchelf", "--set-rpath", "$ORIGIN", str(target))
+              if name != "libqemuengine.so":
+                  cmd("patchelf", "--set-soname", name, str(target))
+
+          package(pathlib.Path("native/qemu-engine"), "libqemuengine.so")
+          print("Packaged native files:", len(seen))
+          PY
+
+          cp /usr/share/qemu-efi-aarch64/QEMU_EFI.fd \
+            app/src/main/assets/uefi.fd
+
+      - name: Generate emulator application
+        run: |
+          cat > app/src/main/java/com/osvision/arm/MainActivity.java <<'EOF'
+          package com.osvision.arm;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.content.Intent;
+          import android.widget.*;
+          import java.io.*;
+          import java.util.*;
+
+          public class MainActivity extends Activity {
+              private TextView status;
+              private EditText ram, cores;
+              private Process vm;
+              private File iso, disk, firmware;
+
+              private void log(String msg) {
+                  runOnUiThread(() -> status.append("\n" + msg));
+              }
+
+              private void copy(InputStream in, File out) throws Exception {
+                  try (InputStream src = in;
+                       OutputStream dst = new FileOutputStream(out)) {
+                      byte[] buf = new byte[1048576];
+                      int n;
+                      while ((n = src.read(buf)) != -1)
+                          dst.write(buf, 0, n);
+                  }
+              }
+
+              @Override
+              public void onCreate(Bundle state) {
+                  super.onCreate(state);
+
+                  iso = new File(getFilesDir(), "windows.iso");
+                  disk = new File(getFilesDir(), "windows.img");
+                  firmware = new File(getFilesDir(), "uefi.fd");
+
+                  ScrollView scroll = new ScrollView(this);
+                  LinearLayout layout = new LinearLayout(this);
+                  layout.setOrientation(1);
+                  layout.setPadding(32, 48, 32, 32);
+                  scroll.addView(layout);
+
+                  TextView title = new TextView(this);
+                  title.setText("OS Vision ARM 1.0 Alpha");
+                  title.setTextSize(26);
+                  layout.addView(title);
+
+                  TextView subtitle = new TextView(this);
+                  subtitle.setText("ARM64 Virtual Machine");
+                  layout.addView(subtitle);
+
+                  ram = new EditText(this);
+                  ram.setHint("RAM in MB");
+                  ram.setText("4096");
+                  ram.setInputType(2);
+                  layout.addView(ram);
+
+                  cores = new EditText(this);
+                  cores.setHint("Virtual CPU cores");
+                  cores.setText("4");
+                  cores.setInputType(2);
+                  layout.addView(cores);
+
+                  Button select = new Button(this);
+                  select.setText("Select Windows ARM64 ISO");
+                  layout.addView(select);
+                  select.setOnClickListener(v -> {
+                      Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                      intent.setType("*/*");
+                      intent.addCategory(Intent.CATEGORY_OPENABLE);
+                      startActivityForResult(intent, 100);
+                  });
+
+                  Button test = new Button(this);
+                  test.setText("Test QEMU Engine");
+                  layout.addView(test);
+                  test.setOnClickListener(v -> new Thread(() -> {
+                      try {
+                          Process p = new ProcessBuilder(
+                              engine(), "--version"
+                          ).redirectErrorStream(true).start();
+                          readOutput(p);
+                      } catch (Exception e) {
+                          log(e.toString());
+                      }
+                  }).start());
+
+                  Button start = new Button(this);
+                  start.setText("Start Virtual Machine");
+                  layout.addView(start);
+                  start.setOnClickListener(v -> {
+                      String m = ram.getText().toString();
+                      String c = cores.getText().toString();
+                      new Thread(() -> launch(m, c)).start();
+                  });
+
+                  Button stop = new Button(this);
+                  stop.setText("Stop Virtual Machine");
+                  layout.addView(stop);
+                  stop.setOnClickListener(v -> {
+                      if (vm != null) vm.destroy();
+                      log("Stop requested.");
+                  });
+
+                  status = new TextView(this);
+                  status.setText("Engine ready for testing.");
+                  layout.addView(status);
+
+                  setContentView(scroll);
+              }
+
+              private String engine() {
+                  return getApplicationInfo().nativeLibraryDir
+                      + "/libqemuengine.so";
+              }
+
+              @Override
+              protected void onActivityResult(int r, int s, Intent data) {
+                  super.onActivityResult(r, s, data);
+                  if (r == 100 && s == RESULT_OK && data != null) {
+                      log("Importing ISO...");
+                      new Thread(() -> {
+                          try {
+                              copy(getContentResolver().openInputStream(
+                                  data.getData()), iso);
+                              log("ISO imported successfully.");
+                          } catch (Exception e) {
+                              iso.delete();
+                              log(e.toString());
+                          }
+                      }).start();
+                  }
+              }
+
+              private void readOutput(Process p) throws Exception {
+                  BufferedReader reader = new BufferedReader(
+                      new InputStreamReader(p.getInputStream()));
+                  String line;
+                  while ((line = reader.readLine()) != null)
+                      log(line);
+                  log("Process exit code: " + p.waitFor());
+              }
+
+              private synchronized void launch(String m, String c) {
+                  try {
+                      if (vm != null && vm.isAlive()) {
+                          log("VM already running.");
+                          return;
+                      }
+
+                      if (!iso.exists()) {
+                          log("Select an ISO first.");
+                          return;
+                      }
+
+                      int memory = Integer.parseInt(m);
+                      int cpu = Integer.parseInt(c);
+
+                      if (memory < 1024 || memory > 8192 ||
+                          cpu < 1 || cpu > 8) {
+                          log("Invalid RAM or CPU configuration.");
+                          return;
+                      }
+
+                      if (!firmware.exists())
+                          copy(getAssets().open("uefi.fd"), firmware);
+
+                      if (!disk.exists()) {
+                          try (RandomAccessFile f =
+                               new RandomAccessFile(disk, "rw")) {
+                              f.setLength(64L * 1024 * 1024 * 1024);
+                          }
+                      }
+
+                      ProcessBuilder pb = new ProcessBuilder(
+                          engine(),
+                          "-machine", "virt",
+                          "-accel", "tcg",
+                          "-cpu", "max",
+                          "-smp", String.valueOf(cpu),
+                          "-m", String.valueOf(memory),
+                          "-bios", firmware.getAbsolutePath(),
+                          "-drive", "if=none,id=os,format=raw,file=" + disk,
+                          "-device", "nvme,drive=os,serial=OSVISION",
+                          "-drive", "if=none,id=cd,media=cdrom,readonly=on,file=" + iso,
+                          "-device", "qemu-xhci",
+                          "-device", "usb-storage,drive=cd",
+                          "-device", "usb-kbd",
+                          "-device", "usb-tablet",
+                          "-device", "ramfb",
+                          "-display", "none",
+                          "-vnc", "127.0.0.1:0",
+                          "-nic", "none"
+                      );
+
+                      pb.environment().put("LD_LIBRARY_PATH",
+                          getApplicationInfo().nativeLibraryDir);
+
+                      pb.redirectErrorStream(true);
+                      vm = pb.start();
+
+                      log("VM started.");
+                      log("VNC address: 127.0.0.1:5900");
+
+                      readOutput(vm);
+                  } catch (Exception e) {
+                      log(e.toString());
+                  }
+              }
+          }
+          EOF
+
+      - name: Compile Android APK
+        run: |
+          gradle :app:assembleDebug --no-daemon
+
+      - name: Prepare APK
+        run: |
+          mkdir -p output
+          cp app/build/outputs/apk/debug/app-debug.apk \
+            output/OS-Vision-ARM-1.0-alpha.apk
+
+      - name: Upload installable APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: OS-Vision-ARM-1.0-alpha
+          path: output/*.apk
+          if-no-files-found: error
+          
