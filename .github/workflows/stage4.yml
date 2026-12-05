@@ -1,551 +1,307 @@
-
-name: OS Vision ARM 2.0 - Advanced Virtualization
-
-on:
-  workflow_dispatch:
+name: OS Vision ARM 2.1 Storage Saver
+'on':
+  workflow_dispatch: {}
   push:
     paths:
-      - '.github/workflows/stage4.yml'
-
+    - .github/workflows/stage4.yml
 permissions:
   contents: read
-
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 360
-
     steps:
-      - uses: actions/checkout@v4
+    - uses: actions/checkout@v4
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@v4
+      with:
+        packages: platform-tools
+    - uses: gradle/actions/setup-gradle@v4
+      with:
+        gradle-version: 8.10.2
+    - name: Dependencies
+      run: |-
+        sdkmanager "platforms;android-35" "build-tools;35.0.0"
+        sudo apt-get update
+        sudo apt-get install -y qemu-efi-aarch64 patchelf python3-yaml
+    - name: Extract audited source generators
+      run: |-
+        python3 <<'PY'
+        import yaml
+        from pathlib import Path
+        steps=yaml.safe_load(Path('.github/workflows/stage2.yml').read_text())['jobs']['build']['steps']
+        names=['Download Termux QEMU build system','Compile real QEMU and collect runtime data','Generate Android project and package runtime','Generate VM controller and user interface','Generate integrated VNC display']
+        for i,name in enumerate(names):
+         matches=[s['run'] for s in steps if s.get('name')==name];assert len(matches)==1,name
+         Path(f'step{i}.sh').write_text('set -euo pipefail\n'+matches[0])
+        PY
+        bash step0.sh
+    - name: Source revision
+      id: source
+      run: echo "sha=$(git -C termux-packages rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@v4
+      id: native
+      with:
+        path: native-bundle
+        key: osvision-arm64-v20-${{ runner.os }}-${{ steps.source.outputs.sha }}-${{ hashFiles('step1.sh') }}
+    - name: Compile QEMU
+      if: steps.native.outputs.cache-hit != 'true'
+      run: bash step1.sh
+    - name: Generate app
+      run: |-
+        bash step2.sh
+        bash step3.sh
+        bash step4.sh
+        cp /usr/share/AAVMF/AAVMF_CODE.fd app/src/main/assets/uefi-code.fd
+        cp /usr/share/AAVMF/AAVMF_VARS.fd app/src/main/assets/uefi-vars.fd
+    - name: Storage Saver source
+      run: |-
+        python3 <<'PY'
+        from pathlib import Path
+        p=Path('app/src/main/java/com/osvision/arm/MainActivity.java')
+        s=p.read_text()
+        def rep(a,b):
+         global s
+         assert s.count(a)==1, (a,s.count(a))
+         s=s.replace(a,b)
+        rep('import android.os.*;', 'import android.os.*;\nimport java.lang.Process;\nimport android.net.LocalSocket;\nimport android.net.LocalSocketAddress;\nimport org.json.JSONObject;')
+        rep('private boolean resetText;', """private boolean resetText;
+         private Spinner model,gpu,gic,controller,mode;
+         private ScrollView logScroll;
+         private File qmp,code,vars,qcow;
+         private android.net.Uri uri;
+         private final ExecutorService monitor=Executors.newSingleThreadExecutor();
+         """)
+        rep('socket=new File(getCacheDir(),"vm.sock");', """socket=new File(getCacheDir(),"vm.sock");
+         qmp=new File(getCacheDir(),"qmp.sock");
+         code=new File(getFilesDir(),"uefi-code-v20.fd"); vars=new File(getFilesDir(),"uefi-vars-v20.fd");
+         qcow=new File(getFilesDir(),"windows.qcow2");
+         String saved=getPreferences(0).getString("iso_uri",null); if(saved!=null)uri=android.net.Uri.parse(saved);
+         """)
+        rep('OS Vision ARM 1.1','OS Vision ARM 2.1')
+        rep('status.setText(s.length()>12000?s.substring(s.length()-12000):s);','status.setText(s.length()>40000?s.substring(s.length()-40000):s); if(logScroll!=null)logScroll.post(()->logScroll.fullScroll(View.FOCUS_DOWN));')
+        rep('ScrollView logs=new ScrollView(this);','ScrollView logs=new ScrollView(this);logScroll=logs;')
+        rep('bootISO=new CheckBox(this);bootISO.setTextColor(FG);bootISO.setText("Attach installer ISO");bootISO.setChecked(true);settings.addView(bootISO);', """model=choice("CPU", "max","cortex-a72","cortex-a57");
+         gpu=choice("Graphics","virtio-gpu-pci","ramfb"); gic=choice("GIC","3","2");
+         controller=choice("ISO controller","USB","SCSI");
+         mode=choice("Boot mode","ISO only","Install QCOW2","Boot QCOW2","Install raw","Boot raw","UEFI only");
+         button(settings,"Validate ISO",()->{if(!running&&!importing)worker.execute(()->{try(ParcelFileDescriptor fd=openIso()){log(inspect(fd));}catch(Exception e){log(e.toString());}});});
+         button(settings,"Storage and RAM",()->{ActivityManager.MemoryInfo mi=new ActivityManager.MemoryInfo();((ActivityManager)getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(mi);log("Free storage MB: "+getFilesDir().getUsableSpace()/1048576+"; available RAM MB: "+mi.availMem/1048576);});
+         button(settings,"Copy logs",()->((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("OS Vision",status.getText())));
+         """)
+        rep('Select or replace ARM64 ISO','Select ISO directly (no copy)')
+        rep('i.addCategory(Intent.CATEGORY_OPENABLE);','i.addCategory(Intent.CATEGORY_OPENABLE);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);')
+        rep('boolean attach=bootISO.isChecked();','String cm=model.getSelectedItem().toString(), cg=gpu.getSelectedItem().toString(), ci=gic.getSelectedItem().toString(), cs=controller.getSelectedItem().toString(), cb=mode.getSelectedItem().toString();')
+        rep('launch(m,c,attach)','launch(m,c,cm,cg,ci,cs,cb)')
+        rep('LinearLayout mouse=row(root);','LinearLayout diag=row(root);small(diag,"VM status",()->query("query-status"));small(diag,"CPU",()->query("query-cpus-fast"));small(diag,"RAM",()->query("query-memory-size-summary"));LinearLayout mouse=row(root);')
+        rep('status.setText(iso.exists()?"ISO available. Select Start VM.":"Import your Windows ARM64 ISO first.");','status.setText(uri!=null||iso.exists()?"ISO available":"Select ISO directly");')
+        a=s.index('              private void prepareRuntime()') if '              private void prepareRuntime()' in s else s.index('private void prepareRuntime()')
+        b=s.index('@Override protected void onActivityResult')
+        s=s[:b]+"""private Spinner choice(String title,String... values){label(settings,title,13);Spinner v=new Spinner(this);ArrayAdapter<String> a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,values);a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);v.setAdapter(a);settings.addView(v);return v;}
+         private ParcelFileDescriptor openIso()throws Exception{ParcelFileDescriptor fd=uri==null?ParcelFileDescriptor.open(iso,ParcelFileDescriptor.MODE_READ_ONLY):getContentResolver().openFileDescriptor(uri,"r");if(fd==null)throw new IOException("Cannot open ISO");try{android.system.Os.lseek(fd.getFileDescriptor(),0,0);return fd;}catch(Exception e){fd.close();throw e;}}
+         @Override protected void onActivityResult(int r,int result,Intent data){super.onActivityResult(r,result,data);if(r!=100||result!=RESULT_OK||data==null||running)return;try{android.net.Uri u=data.getData();getContentResolver().takePersistableUriPermission(u,Intent.FLAG_GRANT_READ_URI_PERMISSION);uri=u;getPreferences(0).edit().putString("iso_uri",u.toString()).apply();log("ISO selected; no copy made");}catch(Exception e){log(e.toString());}}
+         private String inspect(ParcelFileDescriptor fd)throws Exception{byte[] b=new byte[2048];int n=android.system.Os.pread(fd.getFileDescriptor(),b,0,b.length,32768);if(n!=2048)throw new IOException("ISO too short");return "ISO size: "+fd.getStatSize()+"; ISO9660 descriptor: "+new String(b,1,5,java.nio.charset.StandardCharsets.US_ASCII)+"; architecture not verified";}
+         private JSONObject command(LocalSocket sock,BufferedReader in,String name,JSONObject args)throws Exception{JSONObject j=new JSONObject();j.put("execute",name);if(args!=null)j.put("arguments",args);sock.getOutputStream().write((j.toString()+"\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));sock.getOutputStream().flush();String line;while((line=in.readLine())!=null){JSONObject r=new JSONObject(line);if(r.has("error"))throw new IOException(r.toString());if(r.has("return"))return r;}throw new IOException("QMP closed");}
+         private LocalSocket connect()throws Exception{for(int i=0;i<100&&!stopRequested;i++){LocalSocket q=new LocalSocket();try{q.connect(new LocalSocketAddress(qmp.getAbsolutePath(),LocalSocketAddress.Namespace.FILESYSTEM));q.setSoTimeout(10000);return q;}catch(IOException e){q.close();Thread.sleep(100);}}throw new IOException("QMP unavailable");}
+         private BufferedReader handshake(LocalSocket q)throws Exception{BufferedReader in=new BufferedReader(new InputStreamReader(q.getInputStream()));if(in.readLine()==null)throw new IOException("No QMP greeting");command(q,in,"qmp_capabilities",null);return in;}
+         private void query(String name){if(!running)return;monitor.execute(()->{try(LocalSocket q=connect()){log(command(q,handshake(q),name,null).toString());}catch(Exception e){log(e.toString());}});}
+         """+s[a:]
+        rep('if(!firmware.isFile())copy(getAssets().open("uefi.fd"),firmware);','if(!code.isFile())copy(getAssets().open("uefi-code.fd"),code);if(!vars.isFile())copy(getAssets().open("uefi-vars.fd"),vars);')
+        a=s.index('private void launch(');b=s.index('@Override protected void onDestroy()',a)
+        s=s[:a]+"""private void launch(String m,String c,String cm,String cg,String ci,String cs,String cb){
+         try{int memory=Integer.parseInt(m),cpu=Integer.parseInt(c);if(memory<1024||memory>8192||cpu<1||cpu>8)throw new IOException("Invalid RAM/CPU");
+         boolean attach=cb.equals("ISO only")||cb.startsWith("Install"), useDisk=!cb.equals("ISO only")&&!cb.equals("UEFI only"), dynamic=cb.endsWith("QCOW2");
+         prepareRuntime();if(stopRequested)return;socket.delete();qmp.delete();
+         ArrayList<String> a=new ArrayList<>(Arrays.asList(engine(),"-L",resources.getAbsolutePath(),"-k","en-us","-machine","virt,gic-version="+ci,"-accel","tcg,thread=multi,tb-size=128","-cpu",cm,"-smp",c,"-m",m,"-drive","if=pflash,unit=0,format=raw,readonly=on,file="+code,"-drive","if=pflash,unit=1,format=raw,file="+vars,"-device","qemu-xhci,id=usb","-device","usb-kbd","-device","usb-tablet","-device",cg,"-display","none","-vnc","unix:"+socket,"-qmp","unix:"+qmp+",server=on,wait=off","-nic","none","-serial","stdio","-monitor","none","-S"));
+         if(useDisk){File d=dynamic?qcow:disk;if(!d.exists()){if(!attach)throw new IOException("No disk");if(dynamic)QcowCreator.create(d);else try(RandomAccessFile f=new RandomAccessFile(d,"rw")){f.setLength(64L<<30);}}a.addAll(Arrays.asList("-drive","if=none,id=os,format="+(dynamic?"qcow2":"raw")+",file="+d,"-device","nvme,drive=os,serial=OSVISION,bootindex=2"));}
+         if(attach&&cs.equals("SCSI"))a.addAll(Arrays.asList("-device","virtio-scsi-pci,id=scsi"));
+         try(ParcelFileDescriptor fd=attach?openIso():null){if(fd!=null)log(inspect(fd));vm=process(a.toArray(new String[0])).start();Process child=vm;Thread output=new Thread(()->{try{readOutput(child);}catch(Exception e){log(e.toString());}});output.start();
+         try(LocalSocket q=connect()){BufferedReader in=handshake(q);if(fd!=null){q.setFileDescriptorsForSend(new FileDescriptor[]{fd.getFileDescriptor()});JSONObject set=command(q,in,"add-fd",null).getJSONObject("return");q.setFileDescriptorsForSend(null);JSONObject file=new JSONObject().put("driver","file").put("filename","/dev/fdset/"+set.getInt("fdset-id"));JSONObject node=new JSONObject().put("driver","raw").put("node-name","installer").put("read-only",true).put("file",file);command(q,in,"blockdev-add",node);JSONObject dev=new JSONObject().put("driver",cs.equals("SCSI")?"scsi-cd":"usb-storage").put("drive","installer").put("bootindex",1);if(cs.equals("SCSI"))dev.put("bus","scsi.0");command(q,in,"device_add",dev);}command(q,in,"cont",null);}
+         screen.connect(socket,vm);child.waitFor();output.join();}
+         }catch(Exception e){log("VM error: "+e);}finally{screen.disconnect();Process p=vm;if(p!=null&&p.isAlive())p.destroy();vm=null;socket.delete();qmp.delete();running=false;refresh();}}
+         """+s[b:]
+        rep('worker.shutdown();','worker.shutdown();monitor.shutdownNow();')
+        p.write_text(s)
+        g=Path('app/build.gradle');g.write_text(g.read_text().replace('com.osvision.arm.v11','com.osvision.arm.v12').replace('versionCode 2','versionCode 21').replace('1.1-alpha','2.1-alpha'))
+        g=Path('app/src/main/AndroidManifest.xml');g.write_text(g.read_text().replace('OS Vision ARM 1.1','OS Vision ARM 2.1'))
+        PY
+        cat > app/src/main/java/com/osvision/arm/QcowCreator.java <<'EOF'
+        package com.osvision.arm;
+        import java.io.*;
+        public final class QcowCreator {
+         public static void create(File d)throws IOException {
+         File t=new File(d.getPath()+".part"); int c=65536;
+         try(RandomAccessFile f=new RandomAccessFile(t,"rw")){f.setLength(0);f.setLength(4L*c);f.writeInt(0x514649fb);f.writeInt(2);f.writeLong(0);f.writeInt(0);f.writeInt(16);f.writeLong(64L<<30);f.writeInt(0);f.writeInt(128);f.writeLong(3L*c);f.writeLong(c);f.writeInt(1);f.writeInt(0);f.writeLong(0);f.seek(c);f.writeLong(2L*c);f.seek(2L*c);for(int i=0;i<4;i++)f.writeShort(1);f.getFD().sync();}catch(IOException e){t.delete();throw e;}if(!t.renameTo(d))throw new IOException("Cannot create disk");
+         }
+        }
+        EOF
+    - name: Compile APK
+      run: gradle :app:assembleDebug --no-daemon
+    - name: Verify APK
+      run: |-
+        mkdir -p output
+        cp app/build/outputs/apk/debug/app-debug.apk output/OS-Vision-ARM-2.1.apk
+        "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose output/OS-Vision-ARM-2.1.apk
+        unzip -l output/OS-Vision-ARM-2.1.apk | grep libqemuengine.so
+    - uses: actions/upload-artifact@v4
+      with:
+        name: OS-Vision-ARM-2.1-Storage-Saver
+        path: output/*.apk
+        if-no-files-found: error
+name: OS Vision ARM 2.1 Storage Saver
+'on':
+  workflow_dispatch: {}
+  push:
+    paths:
+    - .github/workflows/stage4.yml
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: '17'
+    - uses: android-actions/setup-android@v4
+      with:
+        packages: platform-tools
+    - uses: gradle/actions/setup-gradle@v4
+      with:
+        gradle-version: 8.10.2
+    - name: Dependencies
+      run: |-
+        sdkmanager "platforms;android-35" "build-tools;35.0.0"
+        sudo apt-get update
+        sudo apt-get install -y qemu-efi-aarch64 patchelf python3-yaml
+    - name: Extract audited source generators
+      run: |-
+        python3 <<'PY'
+        import yaml
+        from pathlib import Path
+        steps=yaml.safe_load(Path('.github/workflows/stage2.yml').read_text())['jobs']['build']['steps']
+        names=['Download Termux QEMU build system','Compile real QEMU and collect runtime data','Generate Android project and package runtime','Generate VM controller and user interface','Generate integrated VNC display']
+        for i,name in enumerate(names):
+         matches=[s['run'] for s in steps if s.get('name')==name];assert len(matches)==1,name
+         Path(f'step{i}.sh').write_text('set -euo pipefail\n'+matches[0])
+        PY
+        bash step0.sh
+    - name: Source revision
+      id: source
+      run: echo "sha=$(git -C termux-packages rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@v4
+      id: native
+      with:
+        path: native-bundle
+        key: osvision-arm64-v20-${{ runner.os }}-${{ steps.source.outputs.sha }}-${{ hashFiles('step1.sh') }}
+    - name: Compile QEMU
+      if: steps.native.outputs.cache-hit != 'true'
+      run: bash step1.sh
+    - name: Generate app
+      run: |-
+        bash step2.sh
+        bash step3.sh
+        bash step4.sh
+        cp /usr/share/AAVMF/AAVMF_CODE.fd app/src/main/assets/uefi-code.fd
+        cp /usr/share/AAVMF/AAVMF_VARS.fd app/src/main/assets/uefi-vars.fd
+    - name: Storage Saver source
+      run: |-
+        python3 <<'PY'
+        from pathlib import Path
+        p=Path('app/src/main/java/com/osvision/arm/MainActivity.java')
+        s=p.read_text()
+        def rep(a,b):
+         global s
+         assert s.count(a)==1, (a,s.count(a))
+         s=s.replace(a,b)
+        rep('import android.os.*;', 'import android.os.*;\nimport java.lang.Process;\nimport android.net.LocalSocket;\nimport android.net.LocalSocketAddress;\nimport org.json.JSONObject;')
+        rep('private boolean resetText;', """private boolean resetText;
+         private Spinner model,gpu,gic,controller,mode;
+         private ScrollView logScroll;
+         private File qmp,code,vars,qcow;
+         private android.net.Uri uri;
+         private final ExecutorService monitor=Executors.newSingleThreadExecutor();
+         """)
+        rep('socket=new File(getCacheDir(),"vm.sock");', """socket=new File(getCacheDir(),"vm.sock");
+         qmp=new File(getCacheDir(),"qmp.sock");
+         code=new File(getFilesDir(),"uefi-code-v20.fd"); vars=new File(getFilesDir(),"uefi-vars-v20.fd");
+         qcow=new File(getFilesDir(),"windows.qcow2");
+         String saved=getPreferences(0).getString("iso_uri",null); if(saved!=null)uri=android.net.Uri.parse(saved);
+         """)
+        rep('OS Vision ARM 1.1','OS Vision ARM 2.1')
+        rep('status.setText(s.length()>12000?s.substring(s.length()-12000):s);','status.setText(s.length()>40000?s.substring(s.length()-40000):s); if(logScroll!=null)logScroll.post(()->logScroll.fullScroll(View.FOCUS_DOWN));')
+        rep('ScrollView logs=new ScrollView(this);','ScrollView logs=new ScrollView(this);logScroll=logs;')
+        rep('bootISO=new CheckBox(this);bootISO.setTextColor(FG);bootISO.setText("Attach installer ISO");bootISO.setChecked(true);settings.addView(bootISO);', """model=choice("CPU", "max","cortex-a72","cortex-a57");
+         gpu=choice("Graphics","virtio-gpu-pci","ramfb"); gic=choice("GIC","3","2");
+         controller=choice("ISO controller","USB","SCSI");
+         mode=choice("Boot mode","ISO only","Install QCOW2","Boot QCOW2","Install raw","Boot raw","UEFI only");
+         button(settings,"Validate ISO",()->{if(!running&&!importing)worker.execute(()->{try(ParcelFileDescriptor fd=openIso()){log(inspect(fd));}catch(Exception e){log(e.toString());}});});
+         button(settings,"Storage and RAM",()->{ActivityManager.MemoryInfo mi=new ActivityManager.MemoryInfo();((ActivityManager)getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(mi);log("Free storage MB: "+getFilesDir().getUsableSpace()/1048576+"; available RAM MB: "+mi.availMem/1048576);});
+         button(settings,"Copy logs",()->((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("OS Vision",status.getText())));
+         """)
+        rep('Select or replace ARM64 ISO','Select ISO directly (no copy)')
+        rep('i.addCategory(Intent.CATEGORY_OPENABLE);','i.addCategory(Intent.CATEGORY_OPENABLE);i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);')
+        rep('boolean attach=bootISO.isChecked();','String cm=model.getSelectedItem().toString(), cg=gpu.getSelectedItem().toString(), ci=gic.getSelectedItem().toString(), cs=controller.getSelectedItem().toString(), cb=mode.getSelectedItem().toString();')
+        rep('launch(m,c,attach)','launch(m,c,cm,cg,ci,cs,cb)')
+        rep('LinearLayout mouse=row(root);','LinearLayout diag=row(root);small(diag,"VM status",()->query("query-status"));small(diag,"CPU",()->query("query-cpus-fast"));small(diag,"RAM",()->query("query-memory-size-summary"));LinearLayout mouse=row(root);')
+        rep('status.setText(iso.exists()?"ISO available. Select Start VM.":"Import your Windows ARM64 ISO first.");','status.setText(uri!=null||iso.exists()?"ISO available":"Select ISO directly");')
+        a=s.index('              private void prepareRuntime()') if '              private void prepareRuntime()' in s else s.index('private void prepareRuntime()')
+        b=s.index('@Override protected void onActivityResult')
+        s=s[:b]+"""private Spinner choice(String title,String... values){label(settings,title,13);Spinner v=new Spinner(this);ArrayAdapter<String> a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,values);a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);v.setAdapter(a);settings.addView(v);return v;}
+         private ParcelFileDescriptor openIso()throws Exception{ParcelFileDescriptor fd=uri==null?ParcelFileDescriptor.open(iso,ParcelFileDescriptor.MODE_READ_ONLY):getContentResolver().openFileDescriptor(uri,"r");if(fd==null)throw new IOException("Cannot open ISO");try{android.system.Os.lseek(fd.getFileDescriptor(),0,0);return fd;}catch(Exception e){fd.close();throw e;}}
+         @Override protected void onActivityResult(int r,int result,Intent data){super.onActivityResult(r,result,data);if(r!=100||result!=RESULT_OK||data==null||running)return;try{android.net.Uri u=data.getData();getContentResolver().takePersistableUriPermission(u,Intent.FLAG_GRANT_READ_URI_PERMISSION);uri=u;getPreferences(0).edit().putString("iso_uri",u.toString()).apply();log("ISO selected; no copy made");}catch(Exception e){log(e.toString());}}
+         private String inspect(ParcelFileDescriptor fd)throws Exception{byte[] b=new byte[2048];int n=android.system.Os.pread(fd.getFileDescriptor(),b,0,b.length,32768);if(n!=2048)throw new IOException("ISO too short");return "ISO size: "+fd.getStatSize()+"; ISO9660 descriptor: "+new String(b,1,5,java.nio.charset.StandardCharsets.US_ASCII)+"; architecture not verified";}
+         private JSONObject command(LocalSocket sock,BufferedReader in,String name,JSONObject args)throws Exception{JSONObject j=new JSONObject();j.put("execute",name);if(args!=null)j.put("arguments",args);sock.getOutputStream().write((j.toString()+"\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));sock.getOutputStream().flush();String line;while((line=in.readLine())!=null){JSONObject r=new JSONObject(line);if(r.has("error"))throw new IOException(r.toString());if(r.has("return"))return r;}throw new IOException("QMP closed");}
+         private LocalSocket connect()throws Exception{for(int i=0;i<100&&!stopRequested;i++){LocalSocket q=new LocalSocket();try{q.connect(new LocalSocketAddress(qmp.getAbsolutePath(),LocalSocketAddress.Namespace.FILESYSTEM));q.setSoTimeout(10000);return q;}catch(IOException e){q.close();Thread.sleep(100);}}throw new IOException("QMP unavailable");}
+         private BufferedReader handshake(LocalSocket q)throws Exception{BufferedReader in=new BufferedReader(new InputStreamReader(q.getInputStream()));if(in.readLine()==null)throw new IOException("No QMP greeting");command(q,in,"qmp_capabilities",null);return in;}
+         private void query(String name){if(!running)return;monitor.execute(()->{try(LocalSocket q=connect()){log(command(q,handshake(q),name,null).toString());}catch(Exception e){log(e.toString());}});}
+         """+s[a:]
+        rep('if(!firmware.isFile())copy(getAssets().open("uefi.fd"),firmware);','if(!code.isFile())copy(getAssets().open("uefi-code.fd"),code);if(!vars.isFile())copy(getAssets().open("uefi-vars.fd"),vars);')
+        a=s.index('private void launch(');b=s.index('@Override protected void onDestroy()',a)
+        s=s[:a]+"""private void launch(String m,String c,String cm,String cg,String ci,String cs,String cb){
+         try{int memory=Integer.parseInt(m),cpu=Integer.parseInt(c);if(memory<1024||memory>8192||cpu<1||cpu>8)throw new IOException("Invalid RAM/CPU");
+         boolean attach=cb.equals("ISO only")||cb.startsWith("Install"), useDisk=!cb.equals("ISO only")&&!cb.equals("UEFI only"), dynamic=cb.endsWith("QCOW2");
+         prepareRuntime();if(stopRequested)return;socket.delete();qmp.delete();
+         ArrayList<String> a=new ArrayList<>(Arrays.asList(engine(),"-L",resources.getAbsolutePath(),"-k","en-us","-machine","virt,gic-version="+ci,"-accel","tcg,thread=multi,tb-size=128","-cpu",cm,"-smp",c,"-m",m,"-drive","if=pflash,unit=0,format=raw,readonly=on,file="+code,"-drive","if=pflash,unit=1,format=raw,file="+vars,"-device","qemu-xhci,id=usb","-device","usb-kbd","-device","usb-tablet","-device",cg,"-display","none","-vnc","unix:"+socket,"-qmp","unix:"+qmp+",server=on,wait=off","-nic","none","-serial","stdio","-monitor","none","-S"));
+         if(useDisk){File d=dynamic?qcow:disk;if(!d.exists()){if(!attach)throw new IOException("No disk");if(dynamic)QcowCreator.create(d);else try(RandomAccessFile f=new RandomAccessFile(d,"rw")){f.setLength(64L<<30);}}a.addAll(Arrays.asList("-drive","if=none,id=os,format="+(dynamic?"qcow2":"raw")+",file="+d,"-device","nvme,drive=os,serial=OSVISION,bootindex=2"));}
+         if(attach&&cs.equals("SCSI"))a.addAll(Arrays.asList("-device","virtio-scsi-pci,id=scsi"));
+         try(ParcelFileDescriptor fd=attach?openIso():null){if(fd!=null)log(inspect(fd));vm=process(a.toArray(new String[0])).start();Process child=vm;Thread output=new Thread(()->{try{readOutput(child);}catch(Exception e){log(e.toString());}});output.start();
+         try(LocalSocket q=connect()){BufferedReader in=handshake(q);if(fd!=null){q.setFileDescriptorsForSend(new FileDescriptor[]{fd.getFileDescriptor()});JSONObject set=command(q,in,"add-fd",null).getJSONObject("return");q.setFileDescriptorsForSend(null);JSONObject file=new JSONObject().put("driver","file").put("filename","/dev/fdset/"+set.getInt("fdset-id"));JSONObject node=new JSONObject().put("driver","raw").put("node-name","installer").put("read-only",true).put("file",file);command(q,in,"blockdev-add",node);JSONObject dev=new JSONObject().put("driver",cs.equals("SCSI")?"scsi-cd":"usb-storage").put("drive","installer").put("bootindex",1);if(cs.equals("SCSI"))dev.put("bus","scsi.0");command(q,in,"device_add",dev);}command(q,in,"cont",null);}
+         screen.connect(socket,vm);child.waitFor();output.join();}
+         }catch(Exception e){log("VM error: "+e);}finally{screen.disconnect();Process p=vm;if(p!=null&&p.isAlive())p.destroy();vm=null;socket.delete();qmp.delete();running=false;refresh();}}
+         """+s[b:]
+        rep('worker.shutdown();','worker.shutdown();monitor.shutdownNow();')
+        p.write_text(s)
+        g=Path('app/build.gradle');g.write_text(g.read_text().replace('com.osvision.arm.v11','com.osvision.arm.v12').replace('versionCode 2','versionCode 21').replace('1.1-alpha','2.1-alpha'))
+        g=Path('app/src/main/AndroidManifest.xml');g.write_text(g.read_text().replace('OS Vision ARM 1.1','OS Vision ARM 2.1'))
+        PY
+        cat > app/src/main/java/com/osvision/arm/QcowCreator.java <<'EOF'
+        package com.osvision.arm;
+        import java.io.*;
+        public final class QcowCreator {
+         public static void create(File d)throws IOException {
+         File t=new File(d.getPath()+".part"); int c=65536;
+         try(RandomAccessFile f=new RandomAccessFile(t,"rw")){f.setLength(0);f.setLength(4L*c);f.writeInt(0x514649fb);f.writeInt(2);f.writeLong(0);f.writeInt(0);f.writeInt(16);f.writeLong(64L<<30);f.writeInt(0);f.writeInt(128);f.writeLong(3L*c);f.writeLong(c);f.writeInt(1);f.writeInt(0);f.writeLong(0);f.seek(c);f.writeLong(2L*c);f.seek(2L*c);for(int i=0;i<4;i++)f.writeShort(1);f.getFD().sync();}catch(IOException e){t.delete();throw e;}if(!t.renameTo(d))throw new IOException("Cannot create disk");
+         }
+        }
+        EOF
+    - name: Compile APK
+      run: gradle :app:assembleDebug --no-daemon
+    - name: Verify APK
+      run: |-
+        mkdir -p output
+        cp app/build/outputs/apk/debug/app-debug.apk output/OS-Vision-ARM-2.1.apk
+        "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose output/OS-Vision-ARM-2.1.apk
+        unzip -l output/OS-Vision-ARM-2.1.apk | grep libqemuengine.so
+    - uses: actions/upload-artifact@v4
+      with:
+        name: OS-Vision-ARM-2.1-Storage-Saver
+        path: output/*.apk
+        if-no-files-found: error
 
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - uses: android-actions/setup-android@v4
-        with:
-          packages: 'platform-tools'
-
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.10.2'
-
-      - name: Install dependencies
-        run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
-          sudo apt-get update
-          sudo apt-get install -y qemu-efi-aarch64 patchelf python3-yaml
-
-      - name: Prepare source generators
-        run: |
-          mkdir -p scripts
-
-          python3 <<'PY'
-          import yaml
-          from pathlib import Path
-
-          source = Path(".github/workflows/stage2.yml")
-          data = yaml.safe_load(source.read_text())
-
-          selected = {
-              "Download Termux QEMU build system": "01-download.sh",
-              "Compile real QEMU and collect runtime data": "02-native.sh",
-              "Generate Android project and package runtime": "03-project.sh",
-              "Generate VM controller and user interface": "04-controller.sh",
-              "Generate integrated VNC display": "05-display.sh",
-          }
-
-          found = set()
-
-          for step in data["jobs"]["build"]["steps"]:
-              name = step.get("name", "")
-              if name not in selected:
-                  continue
-
-              p = Path("scripts") / selected[name]
-              p.write_text(
-                  "#!/usr/bin/env bash\n"
-                  "set -euo pipefail\n"
-                  + step["run"] + "\n"
-              )
-              p.chmod(0o755)
-              found.add(name)
-
-          assert found == set(selected), set(selected) - found
-          PY
-
-      - name: Download native build source
-        run: bash scripts/01-download.sh
-
-      - name: Identify native source
-        id: source
-        run: |
-          echo "sha=$(git -C termux-packages rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-      - name: Restore native QEMU cache
-        id: native-cache
-        uses: actions/cache@v4
-        with:
-          path: native-bundle
-          key: osvision-arm64-v20-${{ runner.os }}-${{ steps.source.outputs.sha }}-${{ hashFiles('scripts/02-native.sh') }}
-
-      - name: Compile native QEMU
-        if: steps.native-cache.outputs.cache-hit != 'true'
-        run: bash scripts/02-native.sh
-
-      - name: Validate native bundle
-        run: |
-          test -s native-bundle/libs/libqemuengine.so
-          test -s native-bundle/qemu/keymaps/en-us
-          readelf -h native-bundle/libs/libqemuengine.so | grep AArch64
-
-      - name: Generate Android project
-        run: bash scripts/03-project.sh
-
-      - name: Generate application source
-        run: |
-          bash scripts/04-controller.sh
-          bash scripts/05-display.sh
-
-      - name: Package persistent UEFI firmware
-        run: |
-          CODE=$(find /usr/share -name AAVMF_CODE.fd -print -quit)
-          VARS=$(find /usr/share -name AAVMF_VARS.fd -print -quit)
-
-          test -n "$CODE"
-          test -n "$VARS"
-
-          cp "$CODE" app/src/main/assets/uefi-code.fd
-          cp "$VARS" app/src/main/assets/uefi-vars.fd
-
-          ls -lh app/src/main/assets/
-
-      - name: Implement OS Vision ARM 2.0
-        run: |
-          python3 <<'PY'
-          from pathlib import Path
-
-          root = Path("app/src/main/java/com/osvision/arm")
-          p = root / "MainActivity.java"
-          s = p.read_text()
-
-          def replace(old, new):
-              global s
-              assert old in s, "Missing source: " + old[:100]
-              s = s.replace(old, new, 1)
-
-          replace(
-              "import android.os.*;",
-              "import android.os.*;\n"
-              "import java.lang.Process;\n"
-              "import android.net.LocalSocket;\n"
-              "import android.net.LocalSocketAddress;\n"
-              "import org.json.JSONObject;"
-          )
-
-          replace(
-              "private boolean resetText;",
-              """
-              private boolean resetText;
-              private Spinner cpuModel, graphics, gic, storage, bootMode;
-              private ScrollView logScroll;
-              private TextView memoryInfo;
-              private File qmpSocket, firmwareCode, firmwareVars;
-              private final ExecutorService diagnostics =
-                  Executors.newSingleThreadExecutor();
-              private volatile boolean qmpBusy;
-              """
-          )
-
-          replace(
-              "status.setText(s.length()>12000?s.substring(s.length()-12000):s);",
-              """
-              status.setText(s.length()>40000?s.substring(s.length()-40000):s);
-              if(logScroll!=null)
-                  logScroll.post(()->logScroll.fullScroll(View.FOCUS_DOWN));
-              """
-          )
-
-          replace(
-              "socket=new File(getCacheDir(),\"vm.sock\");",
-              """
-              socket=new File(getCacheDir(),"vm.sock");
-              qmpSocket=new File(getCacheDir(),"qmp.sock");
-              firmwareCode=new File(getFilesDir(),"uefi-code-v20.fd");
-              firmwareVars=new File(getFilesDir(),"uefi-vars-v20.fd");
-              """
-          )
-
-          replace("OS Vision ARM 1.1", "OS Vision ARM 2.0")
-          replace('number(numbers,"RAM MB","4096")',
-                  'number(numbers,"RAM MB","4096")')
-          replace('number(numbers,"CPUs","4")',
-                  'number(numbers,"CPUs","2")')
-
-          replace(
-              "bootISO=new CheckBox(this);",
-              """
-              memoryInfo=label(settings,"",13);
-              updateMemory();
-
-              button(settings,"Refresh available RAM",()->updateMemory());
-
-              cpuModel=choice(settings,"Virtual CPU",
-                  new String[]{"cortex-a72","max","cortex-a57"});
-
-              graphics=choice(settings,"Graphics",
-                  new String[]{"virtio-gpu-pci","ramfb"});
-
-              gic=choice(settings,"Interrupt controller",
-                  new String[]{"2","3"});
-
-              storage=choice(settings,"Installer controller",
-                  new String[]{"USB","SCSI"});
-
-              bootMode=choice(settings,"Boot mode",
-                  new String[]{"Installer","UEFI only","Installed disk"});
-
-              button(settings,"Validate installer ISO",()->{
-                  if(running||importing)return;
-                  worker.execute(()->{
-                      try{log(IsoCheck.inspect(iso));}
-                      catch(Exception e){log("ISO validation: "+e);}
-                  });
-              });
-
-              button(settings,"Copy diagnostic log",()->{
-                  android.content.ClipboardManager cm=
-                      (android.content.ClipboardManager)
-                      getSystemService(CLIPBOARD_SERVICE);
-                  cm.setPrimaryClip(ClipData.newPlainText(
-                      "OS Vision diagnostics",status.getText()));
-                  Toast.makeText(this,"Log copied",Toast.LENGTH_SHORT).show();
-              });
-
-              bootISO=new CheckBox(this);
-              """
-          )
-
-          replace(
-              "String m=ram.getText().toString(),c=cores.getText().toString();boolean attach=bootISO.isChecked();",
-              """
-              String m=ram.getText().toString();
-              String c=cores.getText().toString();
-              String model=cpuModel.getSelectedItem().toString();
-              String gpu=graphics.getSelectedItem().toString();
-              String interrupt=gic.getSelectedItem().toString();
-              String controller=storage.getSelectedItem().toString();
-              String mode=bootMode.getSelectedItem().toString();
-              boolean attach=mode.equals("Installer")&&bootISO.isChecked();
-              """
-          )
-
-          replace(
-              "worker.execute(()->launch(m,c,attach));",
-              """
-              worker.execute(()->launch(
-                  m,c,attach,model,gpu,interrupt,controller,mode));
-              """
-          )
-
-          replace(
-              "ScrollView logs=new ScrollView(this);status=new TextView(this);",
-              """
-              ScrollView logs=new ScrollView(this);
-              logScroll=logs;
-              status=new TextView(this);
-              status.setTextIsSelectable(true);
-              """
-          )
-
-          replace(
-              "LinearLayout mouse=row(root);",
-              """
-              LinearLayout debug=row(root);
-              small(debug,"VM status",()->queryQmp("query-status"));
-              small(debug,"CPU info",()->queryQmp("query-cpus-fast"));
-              small(debug,"Memory",()->queryQmp("query-memory-size-summary"));
-
-              LinearLayout mouse=row(root);
-              """
-          )
-
-          replace(
-              "private String engine(){",
-              """
-              private Spinner choice(LinearLayout parent,String name,String[] values){
-                  label(parent,name,13);
-                  Spinner spinner=new Spinner(this);
-                  ArrayAdapter<String> adapter=new ArrayAdapter<>(
-                      this,android.R.layout.simple_spinner_item,values);
-                  adapter.setDropDownViewResource(
-                      android.R.layout.simple_spinner_dropdown_item);
-                  spinner.setAdapter(adapter);
-                  parent.addView(spinner);
-                  return spinner;
-              }
-
-              private void updateMemory(){
-                  ActivityManager.MemoryInfo mi=new ActivityManager.MemoryInfo();
-                  ((ActivityManager)getSystemService(ACTIVITY_SERVICE))
-                      .getMemoryInfo(mi);
-                  memoryInfo.setText("Available RAM: "+
-                      mi.availMem/1048576L+" MB / "+
-                      mi.totalMem/1048576L+" MB");
-              }
-
-              private void queryQmp(String command){
-                  if(!running||vm==null){
-                      log("QMP: VM is not running");
-                      return;
-                  }
-                  if(qmpBusy)return;
-                  qmpBusy=true;
-                  diagnostics.execute(()->{
-                      try(LocalSocket q=new LocalSocket()){
-                          q.connect(new LocalSocketAddress(
-                              qmpSocket.getAbsolutePath(),
-                              LocalSocketAddress.Namespace.FILESYSTEM));
-                          q.setSoTimeout(5000);
-
-                          BufferedReader in=new BufferedReader(
-                              new InputStreamReader(q.getInputStream()));
-                          BufferedWriter out=new BufferedWriter(
-                              new OutputStreamWriter(q.getOutputStream()));
-
-                          String greeting=in.readLine();
-                          if(greeting==null)
-                              throw new IOException("No QMP greeting");
-
-                          out.write("{\\"execute\\":\\"qmp_capabilities\\"}\\n");
-                          out.flush();
-                          readQmpReply(in);
-
-                          JSONObject request=new JSONObject();
-                          request.put("execute",command);
-                          out.write(request.toString()+"\\n");
-                          out.flush();
-
-                          log("QMP "+command+": "+readQmpReply(in));
-                      }catch(Exception e){
-                          log("QMP error: "+e);
-                      }finally{
-                          qmpBusy=false;
-                      }
-                  });
-              }
-
-              private String readQmpReply(BufferedReader in)throws Exception{
-                  String line;
-                  while((line=in.readLine())!=null){
-                      JSONObject obj=new JSONObject(line);
-                      if(obj.has("return")||obj.has("error"))return line;
-                  }
-                  throw new IOException("QMP disconnected");
-              }
-
-              private String engine(){
-              """
-          )
-
-          replace(
-              'if(!firmware.isFile())copy(getAssets().open("uefi.fd"),firmware);',
-              """
-              if(!firmwareCode.isFile())
-                  copy(getAssets().open("uefi-code.fd"),firmwareCode);
-              if(!firmwareVars.isFile())
-                  copy(getAssets().open("uefi-vars.fd"),firmwareVars);
-              """
-          )
-
-          replace(
-              "private void launch(String m,String c,boolean attach){",
-              """
-              private void launch(String m,String c,boolean attach,
-                  String model,String gpu,String interrupt,
-                  String controller,String mode){
-              """
-          )
-
-          replace(
-              "prepareRuntime();if(stopRequested)return;",
-              """
-              ActivityManager.MemoryInfo mi=new ActivityManager.MemoryInfo();
-              ((ActivityManager)getSystemService(ACTIVITY_SERVICE))
-                  .getMemoryInfo(mi);
-
-              log("Available RAM: "+mi.availMem/1048576L+" MB");
-              log("Requested RAM: "+memory+" MB");
-
-              if(memory*1048576L+536870912L>mi.availMem)
-                  log("WARNING: Android may terminate this VM under memory pressure.");
-
-              if(attach){
-                  log(IsoCheck.inspect(iso));
-              }
-
-              prepareRuntime();
-              if(stopRequested)return;
-              """
-          )
-
-          replace(
-              'if(!disk.exists()){if(!attach)throw new IOException("No installed disk; attach an ISO first");',
-              'if(!disk.exists()&&!mode.equals("UEFI only")){'
-              'if(!attach)throw new IOException("No virtual disk");'
-          )
-
-          start=s.index("                      socket.delete();") if "                      socket.delete();" in s else s.index("socket.delete();")
-          end=s.index("vm=process(a.toArray",start)
-
-          s=s[:start]+"""
-                      socket.delete();
-                      qmpSocket.delete();
-
-                      ArrayList<String> a=new ArrayList<>(Arrays.asList(
-                          engine(),
-                          "-L",resources.getAbsolutePath(),
-                          "-k","en-us",
-                          "-machine","virt,gic-version="+interrupt,
-                          "-accel","tcg,thread=multi,tb-size=128",
-                          "-cpu",model,
-                          "-smp",String.valueOf(cpu),
-                          "-m",String.valueOf(memory),
-                          "-drive","if=pflash,unit=0,format=raw,readonly=on,file="+firmwareCode,
-                          "-drive","if=pflash,unit=1,format=raw,file="+firmwareVars,
-                          "-device","qemu-xhci",
-                          "-device","usb-kbd",
-                          "-device","usb-tablet",
-                          "-device",gpu,
-                          "-display","none",
-                          "-vnc","unix:"+socket.getAbsolutePath(),
-                          "-qmp","unix:"+qmpSocket.getAbsolutePath()+",server=on,wait=off",
-                          "-serial","stdio",
-                          "-monitor","none",
-                          "-nic","none"
-                      ));
-
-                      if(!mode.equals("UEFI only")){
-                          a.addAll(Arrays.asList(
-                              "-drive","if=none,id=os,format=raw,file="+disk,
-                              "-device","nvme,drive=os,serial=OSVISION,bootindex=2"
-                          ));
-                      }
-
-                      if(attach){
-                          a.addAll(Arrays.asList(
-                              "-drive","if=none,id=cd,format=raw,media=cdrom,readonly=on,file="+iso
-                          ));
-
-                          if(controller.equals("SCSI")){
-                              a.addAll(Arrays.asList(
-                                  "-device","virtio-scsi-pci,id=scsi",
-                                  "-device","scsi-cd,bus=scsi.0,drive=cd,bootindex=1"
-                              ));
-                          }else{
-                              a.addAll(Arrays.asList(
-                                  "-device","usb-storage,drive=cd,bootindex=1"
-                              ));
-                          }
-                      }
-
-                      if(mode.equals("UEFI only")){
-                          a.addAll(Arrays.asList("-boot","menu=on"));
-                      }
-
-                      log("Launching QEMU:");
-                      log(android.text.TextUtils.join(" ",a));
-
-                      """+s[end:]
-
-          replace(
-              "vm=null;socket.delete();running=false;refresh();",
-              "vm=null;socket.delete();qmpSocket.delete();running=false;refresh();"
-          )
-
-          replace(
-              "screen.dispose();worker.shutdown();",
-              "screen.dispose();worker.shutdown();diagnostics.shutdownNow();"
-          )
-
-          p.write_text(s)
-
-          v=root/"VncView.java"
-          t=v.read_text()
-          assert "if(chosen==8&&in.readInt()!=0)" in t
-          v.write_text(t)
-
-          gradle=Path("app/build.gradle")
-          t=gradle.read_text()
-          t=t.replace("com.osvision.arm.v11","com.osvision.arm.v12")
-          t=t.replace("versionCode 2","versionCode 20")
-          t=t.replace("1.1-alpha","2.0-alpha")
-          gradle.write_text(t)
-
-          manifest=Path("app/src/main/AndroidManifest.xml")
-          manifest.write_text(
-              manifest.read_text().replace(
-                  "OS Vision ARM 1.1","OS Vision ARM 2.0"
-              )
-          )
-
-          print("OS Vision ARM 2.0 source generated.")
-          PY
-
-      - name: Implement ISO validation
-        run: |
-          cat > app/src/main/java/com/osvision/arm/IsoCheck.java <<'EOF'
-          package com.osvision.arm;
-
-          import java.io.*;
-          import java.nio.charset.StandardCharsets;
-          import java.util.Locale;
-
-          public final class IsoCheck {
-
-              private static final int BLOCK=2048;
-
-              private static long le32(byte[] b,int p){
-                  return (b[p]&255L)
-                      |((b[p+1]&255L)<<8)
-                      |((b[p+2]&255L)<<16)
-                      |((b[p+3]&255L)<<24);
-              }
-
-              private static byte[] read(RandomAccessFile f,long offset,int length)
-                  throws IOException{
-                  if(offset<0||length<0||offset>f.length()-length)
-                      throw new IOException("Invalid ISO extent");
-                  byte[] b=new byte[length];
-                  f.seek(offset);
-                  f.readFully(b);
-                  return b;
-              }
-
-              private static long[] locate(RandomAccessFile f,
-                  long extent,long size,String target)throws IOException{
-
-                  if(size<=0||size>16*1024*1024)
-                      throw new IOException("Unsupported directory size");
-
-                  byte[] d=read(f,extent*BLOCK,(int)size);
-                  int p=0;
-
-                  while(p<d.length){
-                      int len=d[p]&255;
-
-                      if(len==0){
-                          p=((p/BLOCK)+1)*BLOCK;
-                          continue;
-                      }
-
-                      if(len<34||p+len>d.length)
-                          throw new IOException("Invalid ISO directory record");
-
-                      int nameLength=d[p+32]&255;
-
-                      if(33+nameLength>len)
-                          throw new IOException("Invalid ISO filename");
-
-                      String name=new String(
