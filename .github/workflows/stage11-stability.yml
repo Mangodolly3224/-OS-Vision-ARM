@@ -117,18 +117,41 @@ jobs:
         assert 'dev.put("removable",true)' in s
         assert 'heldKeys.clear()' in s
         PY
+    - name: Windows EFI compatibility and boot diagnostics
+      run: |
+        python3 <<'PY'
+        from pathlib import Path
+        p=Path('app/src/main/java/com/osvision/arm/MainActivity.java')
+        s=p.read_text()
+        old='"virt,gic-version="+ci'
+        assert s.count(old)==1
+        s=s.replace(old,'"virt,gic-version="+ci+(cm.equals("max")&&!frame?",virtualization=on":"")')
+        old='command(q,in,"device_add",dev);'
+        assert s.count(old)==1
+        s=s.replace(old,'log("Installer device: "+dev);command(q,in,"device_add",dev);')
+        old='else if(t.contains("UEFI firmware"))'
+        assert old in s
+        s=s.replace(old,'else if(t.contains("ConvertPages:")||t.contains("start failed:"))bootStage="EFI image error (inspect serial log)";else if(t.contains("UEFI firmware"))')
+        p.write_text(s)
+        g=Path('app/build.gradle')
+        g.write_text(g.read_text().replace('versionCode 32','versionCode 33').replace('3.1.1-alpha','3.1.2-alpha'))
+        PY
+    - name: Host compatibility machine smoke test
+      run: |
+        timeout 25s qemu-system-aarch64 -machine virt,gic-version=3,virtualization=on -cpu max,pauth-impdef=on -accel tcg,thread=multi -m 4096 -smp 2 -display none -device ramfb -serial stdio -monitor none -nic none -kernel app/src/main/assets/frame-test.bin > output/guest-windows-profile.txt 2>&1 || test "$?" = 124
+        grep -F 'Bare metal ARM64 CPU test reached UART' output/guest-windows-profile.txt
     - name: Compile APK
       run: gradle --no-daemon -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g" --max-workers=2 assembleDebug
     - name: Verify APK
       run: 'mkdir -p output
 
-        cp app/build/outputs/apk/debug/app-debug.apk output/OS-Vision-ARM-3.1.1.apk
+        cp app/build/outputs/apk/debug/app-debug.apk output/OS-Vision-ARM-3.1.2.apk
 
-        "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose output/OS-Vision-ARM-3.1.1.apk
+        "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose output/OS-Vision-ARM-3.1.2.apk
 
-        unzip -l output/OS-Vision-ARM-3.1.1.apk | grep libqemuengine.so'
+        unzip -l output/OS-Vision-ARM-3.1.2.apk | grep libqemuengine.so'
     - uses: actions/upload-artifact@v4
       with:
-        name: OS-Vision-ARM-3.1.1-Stability
+        name: OS-Vision-ARM-3.1.2-Stability
         path: output/
         if-no-files-found: error
