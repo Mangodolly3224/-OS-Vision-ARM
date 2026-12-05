@@ -173,7 +173,7 @@ jobs:
           p.write_text(s)
           print("Adaptive memory patch applied.")
           PY
-          
+      - name: Fix Java Process ambiguity
         run: |
           sed -i '/^import android.os.\*;/a import java.lang.Process;' app/src/main/java/com/osvision/arm/MainActivity.java
 
