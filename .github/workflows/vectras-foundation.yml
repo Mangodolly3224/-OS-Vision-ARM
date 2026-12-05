@@ -24,7 +24,21 @@ jobs:
         with:
           packages: platform-tools
       - name: Install Android SDK
-        run: sdkmanager "platforms;android-37" "build-tools;36.1.0" "ndk;27.3.13750724" "cmake;3.22.1"
+        run: sdkmanager "platforms;android-36" "build-tools;36.1.0" "ndk;27.3.13750724" "cmake;3.22.1"
+      - name: Adapt compile SDK to available platform
+        working-directory: vectras
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          for p in Path('.').rglob('*.gradle*'):
+              if p.is_file():
+                  s=p.read_text()
+                  t=re.sub(r'(\b(?:compileSdk(?:Version)?|targetSdk(?:Version)?|targetApi)\s*=?\s*)37\b',r'\g<1>36',s)
+                  if t!=s:
+                      p.write_text(t)
+                      print(p)
+          PY
       - name: Preserve upstream license and source
         run: |
           test -f vectras/LICENSE
