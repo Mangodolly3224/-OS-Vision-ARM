@@ -77,10 +77,8 @@ jobs:
                   'new Paint(Paint.FILTER_BITMAP_FLAG)',
                   'new Paint(0)'
               ),
-              (
-                  'qemu-system-x86-64-headless',
-                  'qemu-system-aarch64-headless'
-              ),
+              
+  
           ]
 
           selected = {
