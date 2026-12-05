@@ -23,6 +23,9 @@ jobs:
       - uses: android-actions/setup-android@v4
         with:
           packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
       - name: Install Android SDK
         run: sdkmanager "platforms;android-36" "build-tools;36.1.0" "ndk;27.3.13750724" "cmake;3.22.1"
       - name: Adapt compile SDK to available platform
@@ -58,8 +61,16 @@ jobs:
         working-directory: vectras
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon --stacktrace :app:checkDebugAarMetadata
-          ./gradlew --no-daemon --stacktrace assembleDebug testDebugUnitTest
+          set -o pipefail
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon --max-workers=2 --stacktrace :app:checkDebugAarMetadata assembleDebug testDebugUnitTest 2>&1 | tee /tmp/vectras-build.log; then
+              exit 0
+            fi
+            if ! grep -Eq '429|Too Many Requests' /tmp/vectras-build.log || [ "$attempt" = 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 120))
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: Vectras-foundation-debug
