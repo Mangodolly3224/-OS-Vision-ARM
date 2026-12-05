@@ -76,6 +76,119 @@ jobs:
           PY
           git diff --check
           git diff -- app/src/main/java/com/vectras/vm/StartVM.java
+      - name: Integrate OS Vision Easy ISO mode into Vectras
+        working-directory: vectras
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('app/src/main/java/com/vectras/vm/creator/VMCreatorActivity.java')
+          s=p.read_text()
+          anchor='    private CreatorUtils utils;'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,anchor+'''
+              private boolean easyIsoRun;
+              private final androidx.activity.result.ActivityResultLauncher<String> easyIsoPicker =
+                  registerForActivityResult(new androidx.activity.result.contract.ActivityResultContracts.GetContent(), uri -> {
+                      if (uri == null || modify || isProcessingFile) return;
+                      if (!createVMFolder(true)) return;
+                      isProcessingFile = true;
+                      showProgressDialog("Preparing ARM64 ISO...");
+                      final File iso = new File(VmFileManager.getPath(vmID, "easy-installer.iso"));
+                      final File partial = new File(iso.getPath() + ".part");
+                      new Thread(() -> {
+                          try {
+                              if (iso.exists()) throw new java.io.IOException("Installer already exists; create a new VM");
+                              try (java.io.InputStream in = getContentResolver().openInputStream(uri);
+                                   java.io.OutputStream out = new java.io.FileOutputStream(partial)) {
+                                  if (in == null) throw new java.io.IOException("Cannot open ISO");
+                                  byte[] buf = new byte[1024*1024];
+                                  int n;
+                                  while ((n = in.read(buf)) != -1) out.write(buf,0,n);
+                              }
+                              try (java.io.RandomAccessFile f = new java.io.RandomAccessFile(partial,"r")) {
+                                  f.seek(32769);
+                                  byte[] sig = new byte[5]; f.readFully(sig);
+                                  if (!"CD001".equals(new String(sig,java.nio.charset.StandardCharsets.US_ASCII)))
+                                      throw new java.io.IOException("ISO9660 signature not found");
+                              }
+                              if (!partial.renameTo(iso)) throw new java.io.IOException("Cannot finalize ISO");
+                              runOnUiThread(() -> {
+                                  current.imgCdrom = iso.getAbsolutePath();
+                                  current.memory = 4096;
+                                  current.nvirt = true;
+                                  current.cpu = 1;
+                                  current.keyboard = 1;
+                                  current.mouse = 2;
+                                  current.networkCard = 0;
+                                  current.soundCard = 0;
+                                  current.graphicCard = 0;
+                                  current.isUseDefaultBios = true;
+                                  current.isUseUefi = true;
+                                  current.isShowBootMenu = true;
+                                  current.itemExtra = "-device ramfb";
+                                  binding.title.setText("Windows ARM64");
+                                  final File disk = new File(VmFileManager.getPath(vmID,"disk.qcow2"));
+                                  if (disk.isFile()) { finishEasyIso(disk); return; }
+                                  Terminal2 terminal = new Terminal2(this);
+                                  terminal.execute("qemu-img create -f qcow2 " + disk.getAbsolutePath() + " 64G", new Terminal2.Terminal2Callback() {
+                                      public void onRunning(String command,String line) {}
+                                      public void onFinished(String command,String log,int status) {
+                                          runOnUiThread(() -> { if(status==terminal.SUCCESS && disk.isFile()) finishEasyIso(disk); else easyIsoError("Virtual disk creation failed"); });
+                                      }
+                                      public void onError(String command,Exception e) { runOnUiThread(() -> easyIsoError(e.toString())); }
+                                  });
+                              });
+                          } catch(Exception e) {
+                              partial.delete();
+                              runOnUiThread(() -> easyIsoError(e.toString()));
+                          }
+                      },"easy-iso-import").start();
+                  });
+              private void easyIsoError(String message) {
+                  isProcessingFile=false;
+                  DialogUtils.safeDismiss(this,progressDialog);
+                  Toast.makeText(this,message,Toast.LENGTH_LONG).show();
+              }
+              private void finishEasyIso(File disk) {
+                  current.itemPath=disk.getAbsolutePath();
+                  isProcessingFile=false;
+                  DialogUtils.safeDismiss(this,progressDialog);
+                  easyIsoRun=true;
+                  startCreateVM();
+              }
+          ''')
+          anchor='getMenuInflater().inflate(R.menu.vm_creator_toolbar_menu, menu);'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,anchor+'''
+                  if (!modify && MainSettingsManager.ARM64_ARCH.equals(MainSettingsManager.getArch(this)))
+                      menu.add(0, 0x13579, 0, "Run ARM64 ISO").setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS);
+          ''')
+          anchor='int id = item.getItemId();'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,anchor+'''
+                  if (id == 0x13579) {
+                      if (!isProcessingFile) easyIsoPicker.launch("*/*");
+                      return true;
+                  }
+          ''')
+          anchor='DialogUtils.safeDismiss(this, progressDialog);\n                if (!MainActivity.isActivate)'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,'''DialogUtils.safeDismiss(this, progressDialog);
+                          if (easyIsoRun) {
+                              easyIsoRun=false;
+                              com.vectras.vm.main.core.MainStartVM.startNow(this,current);
+                              return;
+                          }
+                          if (!MainActivity.isActivate)''')
+          p.write_text(s)
+          p=Path('app/src/main/java/com/vectras/vm/StartVM.java')
+          s=p.read_text()
+          anchor='graphicsParams = graphics.equals(ListManager.NONE_VALUE) ? " -vga none" : " -device " + graphics;'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,'graphicsParams = graphics.equals(ListManager.NONE_VALUE) ? (extraParams.contains("-device ramfb") ? "" : " -vga none") : " -device " + graphics;')
+          p.write_text(s)
+          PY
+          git diff --check
       - name: Preserve upstream license and source
         run: |
           test -f vectras/LICENSE
@@ -101,6 +214,6 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: Vectras-ARM64-EFI-compatibility-debug
+          name: OS-Vision-Hybrid-EasyISO-debug
           path: vectras/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
