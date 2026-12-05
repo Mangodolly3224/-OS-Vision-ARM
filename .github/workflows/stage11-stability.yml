@@ -95,6 +95,28 @@ jobs:
         if g.exists():
             g.write_text(g.read_text().replace('versionCode 31','versionCode 32').replace('3.1-alpha','3.1.1-alpha'))
         PY
+    - name: Optical media and input lifecycle compatibility
+      run: |
+        python3 <<'PY'
+        from pathlib import Path
+        p=Path('app/src/main/java/com/osvision/arm/MainActivity.java')
+        s=p.read_text()
+        old='if(cs.equals("SCSI"))dev.put("bus","scsi.0");'
+        assert old in s
+        s=s.replace(old,old+'else dev.put("removable",true);')
+        # Do not intercept typing in host-side configuration or serial fields.
+        old='if(!running||screen==null||e.getDeviceId()<0'
+        assert old in s
+        s=s.replace(old,'if(getCurrentFocus() instanceof EditText||!running||screen==null||e.getDeviceId()<0')
+        # Release physical keys on focus loss to avoid stuck guest modifiers.
+        anchor='@Override public boolean dispatchKeyEvent(KeyEvent e)'
+        assert anchor in s
+        s=s.replace(anchor,'@Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(!focus&&screen!=null){for(Integer sym:heldKeys.values())screen.physicalKey(sym,false);heldKeys.clear();}}\n '+anchor)
+        p.write_text(s)
+        assert 'tools.setVisibility(View.VISIBLE)' in s
+        assert 'dev.put("removable",true)' in s
+        assert 'heldKeys.clear()' in s
+        PY
     - name: Compile APK
       run: gradle --no-daemon -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g" --max-workers=2 assembleDebug
     - name: Verify APK
