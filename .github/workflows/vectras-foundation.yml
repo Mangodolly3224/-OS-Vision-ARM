@@ -1,0 +1,44 @@
+name: OS Vision Vectras Foundation
+on:
+  push:
+    paths:
+      - '.github/workflows/vectras-foundation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: xoureldeen/Vectras-VM-Android
+          ref: '99d91669b87e8e7923f71d690bb20339cbd1b6a3'
+          path: vectras
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-37" "build-tools;36.1.0" "ndk;27.3.13750724" "cmake;3.22.1"
+      - name: Preserve upstream license and source
+        run: |
+          test -f vectras/LICENSE
+          git -C vectras rev-parse HEAD
+          tar --exclude=.git -czf vectras-source.tar.gz vectras
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vectras-corresponding-source
+          path: vectras-source.tar.gz
+      - name: Build and run upstream unit tests
+        working-directory: vectras
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug testDebugUnitTest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vectras-foundation-debug
+          path: vectras/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
