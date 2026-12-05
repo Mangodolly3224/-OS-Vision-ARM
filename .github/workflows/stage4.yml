@@ -151,6 +151,78 @@ jobs:
         name: OS-Vision-ARM-2.1-Storage-Saver
         path: output/*.apk
         if-no-files-found: error
+ays.asList(engine(),"-L",resources.getAbsolutePath(),"-k","en-us","-machine","virt,gic-version="+ci,"-accel","tcg,thread=multi,tb-size=128","-cpu",cm,"-smp",c,"-m",m,"-drive","if=pflash,unit=0,format=raw,readonly=on,file="+code,"-drive","if=pflash,unit=1,format=raw,file="+vars,"-device","qemu-xhci,id=usb","-device","usb-kbd","-device","usb-tablet","-device",cg,"-display","none","-vnc","unix:"+socket,"-qmp","unix:"+qmp+",server=on,wait=off","-nic","none","-serial","stdio","-monitor","none","-S"));
+         if(useDisk){File d=dynamic?qcow:disk;if(!d.exists()){if(!attach)throw new IOException("No disk");if(dynamic)QcowCreator.create(d);else try(RandomAccessFile f=new RandomAccessFile(d,"rw")){f.setLength(64L<<30);}}a.addAll(Arrays.asList("-drive","if=none,id=os,format="+(dynamic?"qcow2":"raw")+",file="+d,"-device","nvme,drive=os,serial=OSVISION,bootindex=2"));}
+         if(attach&&cs.equals("SCSI"))a.addAll(Arrays.asList("-device","virtio-scsi-pci,id=scsi"));
+         try(ParcelFileDescriptor fd=attach?openIso():null){if(fd!=null)log(inspect(fd));vm=process(a.toArray(new String[0])).start();Process child=vm;Thread output=new Thread(()->{try{readOutput(child);}catch(Exception e){log(e.toString());}});output.start();
+         try(LocalSocket q=connect()){BufferedReader in=handshake(q);if(fd!=null){q.setFileDescriptorsForSend(new FileDescriptor[]{fd.getFileDescriptor()});JSONObject set=command(q,in,"add-fd",null).getJSONObject("return");q.setFileDescriptorsForSend(null);JSONObject file=new JSONObject().put("driver","file").put("filename","/dev/fdset/"+set.getInt("fdset-id"));JSONObject node=new JSONObject().put("driver","raw").put("node-name","installer").put("read-only",true).put("file",file);command(q,in,"blockdev-add",node);JSONObject dev=new JSONObject().put("driver",cs.equals("SCSI")?"scsi-cd":"usb-storage").put("drive","installer").put("bootindex",1);if(cs.equals("SCSI"))dev.put("bus","scsi.0");command(q,in,"device_add",dev);}command(q,in,"cont",null);}
+         screen.connect(socket,vm);child.waitFor();output.join();}
+         }catch(Exception e){log("VM error: "+e);}finally{screen.disconnect();Process p=vm;if(p!=null&&p.isAlive())p.destroy();vm=null;socket.delete();qmp.delete();running=false;refresh();}}
+         """+s[b:]
+        rep('worker.shutdown();','worker.shutdown();monitor.shutdownNow();')
+        p.write_text(s)
+        g=Path('app/build.gradle');g.write_text(g.read_text().replace('com.osvision.arm.v11','com.osvision.arm.v12').replace('versionCode 2','versionCode 21').replace('1.1-alpha','2.1-alpha'))
+        g=Path('app/src/main/AndroidManifest.xml');g.write_text(g.read_text().replace('OS Vision ARM 1.1','OS Vision ARM 2.1'))
+        PY
+        cat > app/src/main/java/com/osvision/arm/QcowCreator.java <<'EOF'
+        package com.osvision.arm;
+        import java.io.*;
+        public final class QcowCreator {
+         public static void create(File d)throws IOException {
+         File t=new File(d.getPath()+".part"); int c=65536;
+         try(RandomAccessFile f=new RandomAccessFile(t,"rw")){f.setLength(0);f.setLength(4L*c);f.writeInt(0x514649fb);f.writeInt(2);f.writeLong(0);f.writeInt(0);f.writeInt(16);f.writeLong(64L<<30);f.writeInt(0);f.writeInt(128);f.writeLong(3L*c);f.writeLong(c);f.writeInt(1);f.writeInt(0);f.writeLong(0);f.seek(c);f.writeLong(2L*c);f.seek(2L*c);for(int i=0;i<4;i++)f.writeShort(1);f.getFD().sync();}catch(IOException e){t.delete();throw e;}if(!t.renameTo(d))throw new IOException("Cannot create disk");
+         }
+        }
+        EOF
+    - name: Compile APK
+      run: gradle :app:assembleDebug --no-daemon
+    - name: Verify APK
+      run: |-
+        mkdir -p output
+        cp app/build/outputs/apk/debug/app-debug.apk output/OS-Vision-ARM-2.1.apk
+        "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose output/OS-Vision-ARM-2.1.apk
+        unzip -l output/OS-Vision-ARM-2.1.apk | grep libqemuengine.so
+    - uses: actions/upload-artifact@v4
+      with:
+        name: OS-Vision-ARM-2.1-Storage-Saver
+        path: output/*.apk
+        if-no-files-found: error
+ays.asList(engine(),"-L",resources.getAbsolutePath(),"-k","en-us","-machine","virt,gic-version="+ci,"-accel","tcg,thread=multi,tb-size=128","-cpu",cm,"-smp",c,"-m",m,"-drive","if=pflash,unit=0,format=raw,readonly=on,file="+code,"-drive","if=pflash,unit=1,format=raw,file="+vars,"-device","qemu-xhci,id=usb","-device","usb-kbd","-device","usb-tablet","-device",cg,"-display","none","-vnc","unix:"+socket,"-qmp","unix:"+qmp+",server=on,wait=off","-nic","none","-serial","stdio","-monitor","none","-S"));
+         if(useDisk){File d=dynamic?qcow:disk;if(!d.exists()){if(!attach)throw new IOException("No disk");if(dynamic)QcowCreator.create(d);else try(RandomAccessFile f=new RandomAccessFile(d,"rw")){f.setLength(64L<<30);}}a.addAll(Arrays.asList("-drive","if=none,id=os,format="+(dynamic?"qcow2":"raw")+",file="+d,"-device","nvme,drive=os,serial=OSVISION,bootindex=2"));}
+         if(attach&&cs.equals("SCSI"))a.addAll(Arrays.asList("-device","virtio-scsi-pci,id=scsi"));
+         try(ParcelFileDescriptor fd=attach?openIso():null){if(fd!=null)log(inspect(fd));vm=process(a.toArray(new String[0])).start();Process child=vm;Thread output=new Thread(()->{try{readOutput(child);}catch(Exception e){log(e.toString());}});output.start();
+         try(LocalSocket q=connect()){BufferedReader in=handshake(q);if(fd!=null){q.setFileDescriptorsForSend(new FileDescriptor[]{fd.getFileDescriptor()});JSONObject set=command(q,in,"add-fd",null).getJSONObject("return");q.setFileDescriptorsForSend(null);JSONObject file=new JSONObject().put("driver","file").put("filename","/dev/fdset/"+set.getInt("fdset-id"));JSONObject node=new JSONObject().put("driver","raw").put("node-name","installer").put("read-only",true).put("file",file);command(q,in,"blockdev-add",node);JSONObject dev=new JSONObject().put("driver",cs.equals("SCSI")?"scsi-cd":"usb-storage").put("drive","installer").put("bootindex",1);if(cs.equals("SCSI"))dev.put("bus","scsi.0");command(q,in,"device_add",dev);}command(q,in,"cont",null);}
+         screen.connect(socket,vm);child.waitFor();output.join();}
+         }catch(Exception e){log("VM error: "+e);}finally{screen.disconnect();Process p=vm;if(p!=null&&p.isAlive())p.destroy();vm=null;socket.delete();qmp.delete();running=false;refresh();}}
+         """+s[b:]
+        rep('worker.shutdown();','worker.shutdown();monitor.shutdownNow();')
+        p.write_text(s)
+        g=Path('app/build.gradle');g.write_text(g.read_text().replace('com.osvision.arm.v11','com.osvision.arm.v12').replace('versionCode 2','versionCode 21').replace('1.1-alpha','2.1-alpha'))
+        g=Path('app/src/main/AndroidManifest.xml');g.write_text(g.read_text().replace('OS Vision ARM 1.1','OS Vision ARM 2.1'))
+        PY
+        cat > app/src/main/java/com/osvision/arm/QcowCreator.java <<'EOF'
+        package com.osvision.arm;
+        import java.io.*;
+        public final class QcowCreator {
+         public static void create(File d)throws IOException {
+         File t=new File(d.getPath()+".part"); int c=65536;
+         try(RandomAccessFile f=new RandomAccessFile(t,"rw")){f.setLength(0);f.setLength(4L*c);f.writeInt(0x514649fb);f.writeInt(2);f.writeLong(0);f.writeInt(0);f.writeInt(16);f.writeLong(64L<<30);f.writeInt(0);f.writeInt(128);f.writeLong(3L*c);f.writeLong(c);f.writeInt(1);f.writeInt(0);f.writeLong(0);f.seek(c);f.writeLong(2L*c);f.seek(2L*c);for(int i=0;i<4;i++)f.writeShort(1);f.getFD().sync();}catch(IOException e){t.delete();throw e;}if(!t.renameTo(d))throw new IOException("Cannot create disk");
+         }
+        }
+        EOF
+    - name: Compile APK
+      run: gradle :app:assembleDebug --no-daemon
+    - name: Verify APK
+      run: |-
+        mkdir -p output
+        cp app/build/outputs/apk/debug/app-debug.apk output/OS-Vision-ARM-2.1.apk
+        "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose output/OS-Vision-ARM-2.1.apk
+        unzip -l output/OS-Vision-ARM-2.1.apk | grep libqemuengine.so
+    - uses: actions/upload-artifact@v4
+      with:
+        name: OS-Vision-ARM-2.1-Storage-Saver
+        path: output/*.apk
+        if-no-files-found: error
 name: OS Vision ARM 2.1 Storage Saver
 'on':
   workflow_dispatch: {}
