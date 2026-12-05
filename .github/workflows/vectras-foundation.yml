@@ -48,6 +48,34 @@ jobs:
               s=s.replace(old,new)
           p.write_text(s)
           PY
+      - name: Patch actual Vectras ARM64 launch generator
+        working-directory: vectras
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('app/src/main/java/com/vectras/vm/StartVM.java')
+          s=p.read_text()
+          def rep(a,b):
+              global s
+              assert s.count(a)==1, (a,s.count(a))
+              s=s.replace(a,b)
+          rep('if (!machine.isEmpty()) {','if (machine.isEmpty() && MainSettingsManager.getArch(activity).equals(MainSettingsManager.ARM64_ARCH)) machine = "virt";\n            if (!machine.isEmpty()) {')
+          rep('machineParams += ",virtualization=true";','machineParams += ",virtualization=true";')
+          rep('String flags = "";','String flags = "";\n            if (MainSettingsManager.getArch(activity).equals(MainSettingsManager.ARM64_ARCH) && vmConfigs.nvirt && cpu.equals("max")) flags += ",pauth-impdef=on";')
+          rep('nec-usb-xhci,id=usbopticaldiscreader0','qemu-xhci,id=usbopticaldiscreader0')
+          rep('nec-usb-xhci,id=" + controllerId','qemu-xhci,id=" + controllerId')
+          rep('usb-storage,bus=usbopticaldiscreader0.0,drive=cdromdrive0','usb-storage,bus=usbopticaldiscreader0.0,drive=cdromdrive0,removable=on')
+          rep('.0,drive=cdromdrive1";','.0,drive=cdromdrive1,removable=on";')
+          rep('id=cdromdrive0,format=raw,media=cdrom,file=','id=cdromdrive0,format=raw,media=cdrom,readonly=on,file=')
+          rep('id=cdromdrive1,format=raw,media=cdrom,file=','id=cdromdrive1,format=raw,media=cdrom,readonly=on,file=')
+          rep('QEMU_EFI.img,format=raw,readonly=on,if=pflash','QEMU_EFI.img,format=raw,readonly=on,if=pflash,unit=0')
+          rep('VmFileManager.getPath(vmConfigs.vmID, "QEMU_VARS.img") + ",format=raw,if=pflash"','VmFileManager.getPath(vmConfigs.vmID, "QEMU_VARS.img") + ",format=raw,if=pflash,unit=1"')
+          p.write_text(s)
+          assert s.count('removable=on')==2
+          assert 'pauth-impdef=on' in s
+          PY
+          git diff --check
+          git diff -- app/src/main/java/com/vectras/vm/StartVM.java
       - name: Preserve upstream license and source
         run: |
           test -f vectras/LICENSE
@@ -73,6 +101,6 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: Vectras-foundation-debug
+          name: Vectras-ARM64-EFI-compatibility-debug
           path: vectras/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
