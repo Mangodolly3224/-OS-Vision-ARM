@@ -38,6 +38,12 @@ jobs:
                   if t!=s:
                       p.write_text(t)
                       print(p)
+          p=Path('gradle/libs.versions.toml')
+          s=p.read_text()
+          for old,new in [('coreKtx = "1.19.0"','coreKtx = "1.17.0"'),('glide = "5.0.9"','glide = "4.16.0"')]:
+              assert old in s, old
+              s=s.replace(old,new)
+          p.write_text(s)
           PY
       - name: Preserve upstream license and source
         run: |
@@ -52,7 +58,8 @@ jobs:
         working-directory: vectras
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon assembleDebug testDebugUnitTest
+          ./gradlew --no-daemon --stacktrace :app:checkDebugAarMetadata
+          ./gradlew --no-daemon --stacktrace assembleDebug testDebugUnitTest
       - uses: actions/upload-artifact@v4
         with:
           name: Vectras-foundation-debug
