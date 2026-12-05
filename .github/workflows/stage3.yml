@@ -149,6 +149,11 @@ jobs:
       - name: Generate integrated display
         run: bash scripts/05-display.sh
 
+      
+      - name: Fix Java Process ambiguity
+        run: |
+          sed -i '/^import android.os.\*;/a import java.lang.Process;' app/src/main/java/com/osvision/arm/MainActivity.java
+
       - name: Compile OS Vision ARM 1.2 APK
         run: bash scripts/06-build.sh
 
