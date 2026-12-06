@@ -1,0 +1,344 @@
+name: OS Vision Native X
+on:
+  push:
+    paths:
+      - '.github/workflows/native-x.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: xoureldeen/Vectras-VM-Android
+          ref: '99d91669b87e8e7923f71d690bb20339cbd1b6a3'
+          path: vectras
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-36" "build-tools;36.1.0" "ndk;27.3.13750724" "cmake;3.22.1"
+      - name: Adapt compile SDK to available platform
+        working-directory: vectras
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          for p in Path('.').rglob('*.gradle*'):
+              if p.is_file():
+                  s=p.read_text()
+                  t=re.sub(r'(\b(?:compileSdk(?:Version)?|targetSdk(?:Version)?|targetApi)\s*=?\s*)37\b',r'\g<1>36',s)
+                  if t!=s:
+                      p.write_text(t)
+                      print(p)
+          p=Path('gradle/libs.versions.toml')
+          s=p.read_text()
+          for old,new in [('coreKtx = "1.19.0"','coreKtx = "1.17.0"'),('glide = "5.0.9"','glide = "4.16.0"')]:
+              assert old in s, old
+              s=s.replace(old,new)
+          p.write_text(s)
+          PY
+      - name: Patch actual Vectras ARM64 launch generator
+        working-directory: vectras
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('app/src/main/java/com/vectras/vm/StartVM.java')
+          s=p.read_text()
+          def rep(a,b):
+              global s
+              assert s.count(a)==1, (a,s.count(a))
+              s=s.replace(a,b)
+          rep('if (!machine.isEmpty()) {','if (machine.isEmpty() && MainSettingsManager.getArch(activity).equals(MainSettingsManager.ARM64_ARCH)) machine = "virt";\n            if (!machine.isEmpty()) {')
+          rep('machineParams += ",virtualization=true";','machineParams += ",virtualization=true";')
+          rep('String flags = "";','String flags = "";\n            if (MainSettingsManager.getArch(activity).equals(MainSettingsManager.ARM64_ARCH) && vmConfigs.nvirt && cpu.equals("max")) flags += ",pauth-impdef=on";')
+          rep('nec-usb-xhci,id=usbopticaldiscreader0','qemu-xhci,id=usbopticaldiscreader0')
+          rep('nec-usb-xhci,id=" + controllerId','qemu-xhci,id=" + controllerId')
+          rep('usb-storage,bus=usbopticaldiscreader0.0,drive=cdromdrive0','usb-storage,bus=usbopticaldiscreader0.0,drive=cdromdrive0,removable=on')
+          rep('.0,drive=cdromdrive1";','.0,drive=cdromdrive1,removable=on";')
+          rep('id=cdromdrive0,format=raw,media=cdrom,file=','id=cdromdrive0,format=raw,media=cdrom,readonly=on,file=')
+          rep('id=cdromdrive1,format=raw,media=cdrom,file=','id=cdromdrive1,format=raw,media=cdrom,readonly=on,file=')
+          rep('QEMU_EFI.img,format=raw,readonly=on,if=pflash','QEMU_EFI.img,format=raw,readonly=on,if=pflash,unit=0')
+          rep('VmFileManager.getPath(vmConfigs.vmID, "QEMU_VARS.img") + ",format=raw,if=pflash"','VmFileManager.getPath(vmConfigs.vmID, "QEMU_VARS.img") + ",format=raw,if=pflash,unit=1"')
+          p.write_text(s)
+          assert s.count('removable=on')==2
+          assert 'pauth-impdef=on' in s
+          PY
+          git diff --check
+          git diff -- app/src/main/java/com/vectras/vm/StartVM.java
+      - name: Integrate OS Vision Easy ISO mode into Vectras
+        working-directory: vectras
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('app/src/main/java/com/vectras/vm/creator/VMCreatorActivity.java')
+          s=p.read_text()
+          anchor='    private CreatorUtils utils;'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,anchor+'''
+              private boolean easyIsoRun;
+              private final androidx.activity.result.ActivityResultLauncher<String> easyIsoPicker =
+                  registerForActivityResult(new androidx.activity.result.contract.ActivityResultContracts.GetContent(), uri -> {
+                      if (uri == null || modify || isProcessingFile) return;
+                      if (!createVMFolder(true)) return;
+                      isProcessingFile = true;
+                      showProgressDialog("Preparing Windows 11 ARM64 bottle...");
+                      final File iso = new File(VmFileManager.getPath(vmID, "easy-installer.iso"));
+                      final File partial = new File(iso.getPath() + ".part");
+                      new Thread(() -> {
+                          try {
+                              if (iso.exists()) throw new java.io.IOException("Installer already exists; create a new VM");
+                              try (java.io.InputStream in = getContentResolver().openInputStream(uri);
+                                   java.io.OutputStream out = new java.io.FileOutputStream(partial)) {
+                                  if (in == null) throw new java.io.IOException("Cannot open ISO");
+                                  byte[] buf = new byte[1024*1024];
+                                  int n;
+                                  while ((n = in.read(buf)) != -1) out.write(buf,0,n);
+                              }
+                              try (java.io.RandomAccessFile f = new java.io.RandomAccessFile(partial,"r")) {
+                                  f.seek(32769);
+                                  byte[] sig = new byte[5]; f.readFully(sig);
+                                  if (!"CD001".equals(new String(sig,java.nio.charset.StandardCharsets.US_ASCII)))
+                                      throw new java.io.IOException("ISO9660 signature not found");
+                              }
+                              if (!partial.renameTo(iso)) throw new java.io.IOException("Cannot finalize ISO");
+                              runOnUiThread(() -> {
+                                  current.imgCdrom = iso.getAbsolutePath();
+                                  current.memory = 4096;
+                                  current.nvirt = true;
+                                  current.cpu = 1;
+                                  current.keyboard = 1;
+                                  current.mouse = 2;
+                                  current.networkCard = 0;
+                                  current.soundCard = 0;
+                                  current.graphicCard = 0;
+                                  current.isUseDefaultBios = true;
+                                  current.isUseUefi = true;
+                                  current.isShowBootMenu = true;
+                                  current.itemExtra = "";
+                                  binding.title.setText("Windows 11 ARM64 Bottle");
+                                  final File disk = new File(VmFileManager.getPath(vmID,"disk.qcow2"));
+                                  if (disk.isFile()) { finishEasyIso(disk); return; }
+                                  Terminal2 terminal = new Terminal2(this);
+                                  terminal.execute("qemu-img create -f qcow2 " + disk.getAbsolutePath() + " 64G", new Terminal2.Terminal2Callback() {
+                                      public void onRunning(String command,String line) {}
+                                      public void onFinished(String command,String log,int status) {
+                                          runOnUiThread(() -> { if(status==terminal.SUCCESS && disk.isFile()) finishEasyIso(disk); else easyIsoError("Virtual disk creation failed"); });
+                                      }
+                                      public void onError(String command,Exception e) { runOnUiThread(() -> easyIsoError(e.toString())); }
+                                  });
+                              });
+                          } catch(Exception e) {
+                              partial.delete();
+                              runOnUiThread(() -> easyIsoError(e.toString()));
+                          }
+                      },"easy-iso-import").start();
+                  });
+              private void easyIsoError(String message) {
+                  isProcessingFile=false;
+                  DialogUtils.safeDismiss(this,progressDialog);
+                  Toast.makeText(this,message,Toast.LENGTH_LONG).show();
+              }
+              private void finishEasyIso(File disk) {
+                  current.itemPath=disk.getAbsolutePath();
+                  isProcessingFile=false;
+                  DialogUtils.safeDismiss(this,progressDialog);
+                  easyIsoRun=true;
+                  startCreateVM();
+              }
+          ''')
+          anchor='getMenuInflater().inflate(R.menu.vm_creator_toolbar_menu, menu);'
+          assert s.count(anchor)==1
+          assert 'current.itemExtra = "";' in s
+          assert 'Windows 11 ARM64 Bottle' in s
+          s=s.replace(anchor,anchor+'''
+                  if (!modify && MainSettingsManager.ARM64_ARCH.equals(MainSettingsManager.getArch(this)))
+                      menu.add(0, 0x13579, 0, "Create Windows 11 Bottle").setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS);
+          ''')
+          anchor='int id = item.getItemId();'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,anchor+'''
+                  if (id == 0x13579) {
+                      if (!isProcessingFile) easyIsoPicker.launch("*/*");
+                      return true;
+                  }
+          ''')
+          anchor='DialogUtils.safeDismiss(this, progressDialog);\n                if (!MainActivity.isActivate)'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,'''DialogUtils.safeDismiss(this, progressDialog);
+                          if (easyIsoRun) {
+                              easyIsoRun=false;
+                              com.vectras.vm.main.core.MainStartVM.startNow(this,current);
+                              return;
+                          }
+                          if (!MainActivity.isActivate)''')
+          p.write_text(s)
+          p=Path('app/src/main/java/com/vectras/vm/StartVM.java')
+          s=p.read_text()
+          anchor='graphicsParams = graphics.equals(ListManager.NONE_VALUE) ? " -vga none" : " -device " + graphics;'
+          assert s.count(anchor)==1
+          s=s.replace(anchor,'graphicsParams = graphics.equals(ListManager.NONE_VALUE) ? (extraParams.contains("-device ramfb") ? "" : " -vga none") : " -device " + graphics;')
+          p.write_text(s)
+          PY
+          git diff --check
+      - name: Add Windows ARM64 26300 compatibility profile
+        working-directory: vectras
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('app/src/main/java/com/vectras/vm/StartVM.java')
+          s=p.read_text()
+          def rep(a,b):
+              global s
+              assert s.count(a)==1,(a,s.count(a))
+              s=s.replace(a,b)
+          rep('    private static DataMainRoms vmConfigs;', '''    private static DataMainRoms vmConfigs;
+              private static boolean windows26300(Activity activity) {
+                  return MainSettingsManager.ARM64_ARCH.equals(MainSettingsManager.getArch(activity))
+                      && vmConfigs.imgCdrom != null
+                      && (new File(vmConfigs.imgCdrom).getName().toLowerCase(java.util.Locale.ROOT).contains("26300") || new File(vmConfigs.imgCdrom).getName().equals("easy-installer.iso"))
+                      && (vmConfigs.itemExtra == null || vmConfigs.itemExtra.trim().isEmpty());
+              }''')
+          rep('        extraParams = machineParams + inputDevicesParams', '''        if (windows26300(activity)) {
+                  machineParams = "-M virt,gic-version=3,virtualization=off,highmem=on ";
+                  cpuParams = "-cpu max,pauth-impdef=on -smp 4 ";
+                  memoryParams = "-m 4096 ";
+                  graphicsParams = " -device VGA";
+                  networkParams = " -nic none";
+                  soundParams = "";
+                  accelParams = " -accel tcg,thread=multi";
+                  bootParams = "";
+                  inputDevicesParams = " -usb -device usb-kbd -device usb-tablet ";
+              }
+              extraParams = machineParams + inputDevicesParams''')
+          rep('                params.add(hdd0);\n            }\n\n            if (!vmConfigs.hd1', '''                if (windows26300(activity)) {
+                      hdd0 = "-drive if=none,id=winarmdisk,format=qcow2,cache=writeback,aio=threads,file='" + img + "' -device nvme,drive=winarmdisk,serial=OSVISION,bootindex=1";
+                  }
+                  params.add(hdd0);
+              }
+
+              if (!vmConfigs.hd1''')
+          rep('                params.add(cdrom);','''                if (windows26300(activity)) {
+                      cdrom = " -device qemu-xhci,id=usbopticaldiscreader0 -device usb-storage,bus=usbopticaldiscreader0.0,drive=cdromdrive0,removable=on,bootindex=2 -drive if=none,id=cdromdrive0,format=raw,media=cdrom,readonly=on,cache=writeback,aio=threads,file='" + vmConfigs.imgCdrom + "'";
+                  }
+                  params.add(cdrom);''')
+          p.write_text(s)
+          assert 'serial=OSVISION,bootindex=1' in s
+          assert 'graphicsParams = " -device VGA"' in s
+          import shlex, re
+          names=['machineParams','inputDevicesParams','cpuParams','memoryParams','bootParams','graphicsParams','networkParams','soundParams','accelParams']
+          profile=s.split('if (windows26300(activity)) {',1)[1].split('}',1)[0]
+          values=dict(re.findall(r'(\w+Params) = "([^"]*)";',profile))
+          args=shlex.split(''.join(values[n] for n in names))
+          assert args[args.index('-cpu')+1]=='max,pauth-impdef=on',args
+          assert 'usb-tablet' in args and 'usb-tablet-cpu' not in args,args
+          assert args[args.index('-m')+1]=='4096',args
+          assert 'highmem=on' in args[args.index('-M')+1],args
+          print('Windows profile argument regression test passed:',args)
+          PY
+          git diff --check
+      - name: Host QEMU performance profile smoke test
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y qemu-system-arm qemu-utils
+          qemu-img create -f qcow2 /tmp/perf.qcow2 64G
+          truncate -s 16M /tmp/perf.iso
+          set +e
+          timeout 12s qemu-system-aarch64 -M virt,gic-version=3,virtualization=off,highmem=on -cpu max,pauth-impdef=on -smp 4 -m 4096 -accel tcg,thread=multi -device VGA -display none -serial none -monitor none -nic none -drive if=none,id=winarmdisk,format=qcow2,cache=writeback,aio=threads,file=/tmp/perf.qcow2 -device nvme,drive=winarmdisk,serial=OSVISION,bootindex=1 -device qemu-xhci,id=usbopticaldiscreader0 -device usb-storage,bus=usbopticaldiscreader0.0,drive=cdromdrive0,removable=on,bootindex=2 -drive if=none,id=cdromdrive0,format=raw,media=cdrom,readonly=on,cache=writeback,aio=threads,file=/tmp/perf.iso
+          status=$?
+          set -e
+          test "$status" = 124
+      - name: Install original Native X dashboard
+        working-directory: vectras
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('app/src/main/java/com/vectras/vm/NativeXActivity.java')
+          p.write_text(r'''package com.vectras.vm;
+          import android.app.Activity;
+          import android.app.ActivityManager;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.widget.*;
+          import android.graphics.Color;
+          import android.view.ViewGroup;
+          public final class NativeXActivity extends Activity {
+              private TextView status;
+              private int dp(int n) { return Math.round(n*getResources().getDisplayMetrics().density); }
+              @Override public void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  LinearLayout root=new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(dp(24),dp(24),dp(24),dp(24));
+                  root.setBackgroundColor(0xff101827);
+                  TextView title=new TextView(this);
+                  title.setText("OS Vision Native X");
+                  title.setTextColor(Color.WHITE); title.setTextSize(28);
+                  root.addView(title);
+                  status=new TextView(this); status.setTextColor(0xffb9d5ed); status.setTextSize(16);
+                  root.addView(status);
+                  Button launch=new Button(this); launch.setText("Open VM workspace");
+                  launch.setOnClickListener(v -> startActivity(new Intent(this,SplashActivity.class)));
+                  root.addView(launch,new LinearLayout.LayoutParams(-1,dp(56)));
+                  TextView note=new TextView(this);
+                  note.setText("ARM64 execution foundation • Windows bottle support\nExisting VM workspace and input controls retained.");
+                  note.setTextColor(Color.WHITE); root.addView(note);
+                  setContentView(root);
+              }
+              @Override protected void onResume() {
+                  super.onResume();
+                  ActivityManager.MemoryInfo info=new ActivityManager.MemoryInfo();
+                  ((ActivityManager)getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(info);
+                  status.setText("Available RAM: "+(info.availMem/1048576)+" MiB\n"+(info.lowMemory?"Memory pressure: high":"Memory pressure: normal"));
+              }
+          }
+          ''')
+          p=Path('app/src/main/AndroidManifest.xml')
+          s=p.read_text()
+          a='<activity\n            android:name=".SplashActivity"'
+          assert s.count(a)==1
+          s=s.replace(a,'<activity android:name=".NativeXActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>\n        '+a)
+          a='<category android:name="android.intent.category.LAUNCHER" />'
+          assert s.count(a)==1
+          s=s.replace(a,'')
+          p.write_text(s)
+          PY
+          git diff --check
+      - name: Preserve upstream license and source
+        run: |
+          test -f vectras/LICENSE
+          git -C vectras rev-parse HEAD
+          tar --exclude=.git -czf vectras-source.tar.gz vectras
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vectras-corresponding-source
+          path: vectras-source.tar.gz
+      - name: Build and run upstream unit tests
+        working-directory: vectras
+        run: |
+          chmod +x gradlew
+          set -o pipefail
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon --max-workers=2 --stacktrace :app:checkDebugAarMetadata assembleDebug testDebugUnitTest 2>&1 | tee /tmp/vectras-build.log; then
+              exit 0
+            fi
+            if ! grep -Eq '429|Too Many Requests' /tmp/vectras-build.log || [ "$attempt" = 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 120))
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OS-Vision-Native-X-debug
+          path: vectras/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
