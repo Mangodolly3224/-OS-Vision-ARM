@@ -87,8 +87,8 @@ jobs:
           assert s.count(anchor)==1
           s=s.replace(anchor,anchor+'''
               private boolean easyIsoRun;
-              private final androidx.activity.result.ActivityResultLauncher<String> easyIsoPicker =
-                  registerForActivityResult(new androidx.activity.result.contract.ActivityResultContracts.GetContent(), uri -> {
+              private final androidx.activity.result.ActivityResultLauncher<String[]> easyIsoPicker =
+                  registerForActivityResult(new androidx.activity.result.contract.ActivityResultContracts.OpenDocument(), uri -> {
                       if (uri == null || modify || isProcessingFile) return;
                       if (!createVMFolder(true)) return;
                       isProcessingFile = true;
@@ -98,22 +98,36 @@ jobs:
                       new Thread(() -> {
                           try {
                               if (iso.exists()) throw new java.io.IOException("Installer already exists; create a new VM");
+                              File direct = null;
+                              if ("com.android.externalstorage.documents".equals(uri.getAuthority()) && android.provider.DocumentsContract.isDocumentUri(this,uri)) {
+                                  String id = android.provider.DocumentsContract.getDocumentId(uri);
+                                  if (id.startsWith("primary:")) {
+                                      File base = android.os.Environment.getExternalStorageDirectory().getCanonicalFile();
+                                      File candidate = new File(base,id.substring(8)).getCanonicalFile();
+                                      if (candidate.getPath().startsWith(base.getPath()+File.separator) && candidate.isFile() && candidate.canRead() && !candidate.getPath().matches(".*['\\\\,\\\\n\\\\r].*")) direct=candidate;
+                                  }
+                              }
+                              if (direct == null) {
+                              if (partial.exists() && !partial.delete()) throw new java.io.IOException("Cannot clear partial import");
                               try (java.io.InputStream in = getContentResolver().openInputStream(uri);
                                    java.io.OutputStream out = new java.io.FileOutputStream(partial)) {
                                   if (in == null) throw new java.io.IOException("Cannot open ISO");
-                                  byte[] buf = new byte[1024*1024];
+                                  byte[] buf = new byte[256*1024];
                                   int n;
                                   while ((n = in.read(buf)) != -1) out.write(buf,0,n);
                               }
-                              try (java.io.RandomAccessFile f = new java.io.RandomAccessFile(partial,"r")) {
+                              }
+                              final File selected = direct == null ? partial : direct;
+                              try (java.io.RandomAccessFile f = new java.io.RandomAccessFile(selected,"r")) {
                                   f.seek(32769);
                                   byte[] sig = new byte[5]; f.readFully(sig);
                                   if (!"CD001".equals(new String(sig,java.nio.charset.StandardCharsets.US_ASCII)))
                                       throw new java.io.IOException("ISO9660 signature not found");
                               }
-                              if (!partial.renameTo(iso)) throw new java.io.IOException("Cannot finalize ISO");
+                              if (direct == null && !partial.renameTo(iso)) throw new java.io.IOException("Cannot finalize ISO");
+                              final File attached = direct == null ? iso : direct;
                               runOnUiThread(() -> {
-                                  current.imgCdrom = iso.getAbsolutePath();
+                                  current.imgCdrom = attached.getAbsolutePath();
                                   current.memory = 4096;
                                   current.nvirt = true;
                                   current.cpu = 1;
@@ -169,7 +183,7 @@ jobs:
           assert s.count(anchor)==1
           s=s.replace(anchor,anchor+'''
                   if (id == 0x13579) {
-                      if (!isProcessingFile) easyIsoPicker.launch("*/*");
+                      if (!isProcessingFile) easyIsoPicker.launch(new String[]{"*/*"});
                       return true;
                   }
           ''')
@@ -339,6 +353,6 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: OS-Vision-Native-X-debug
+          name: OS-Vision-Native-X-Storage-Optimized-debug
           path: vectras/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
