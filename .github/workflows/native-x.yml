@@ -325,6 +325,9 @@ jobs:
           a='<category android:name="android.intent.category.LAUNCHER" />'
           assert s.count(a)==1
           s=s.replace(a,'')
+          s='\n'.join(line.rstrip() for line in s.splitlines())+'\n'
+          import xml.etree.ElementTree as ET
+          ET.fromstring(s)
           p.write_text(s)
           PY
           git diff --check
