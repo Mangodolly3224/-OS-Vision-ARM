@@ -92,7 +92,7 @@ jobs:
                       if (uri == null || modify || isProcessingFile) return;
                       if (!createVMFolder(true)) return;
                       isProcessingFile = true;
-                      showProgressDialog("Preparing ARM64 ISO...");
+                      showProgressDialog("Preparing Windows 11 ARM64 bottle...");
                       final File iso = new File(VmFileManager.getPath(vmID, "easy-installer.iso"));
                       final File partial = new File(iso.getPath() + ".part");
                       new Thread(() -> {
@@ -125,8 +125,8 @@ jobs:
                                   current.isUseDefaultBios = true;
                                   current.isUseUefi = true;
                                   current.isShowBootMenu = true;
-                                  current.itemExtra = "-device ramfb";
-                                  binding.title.setText("Windows ARM64");
+                                  current.itemExtra = "";
+                                  binding.title.setText("Windows 11 ARM64 Bottle");
                                   final File disk = new File(VmFileManager.getPath(vmID,"disk.qcow2"));
                                   if (disk.isFile()) { finishEasyIso(disk); return; }
                                   Terminal2 terminal = new Terminal2(this);
@@ -159,9 +159,11 @@ jobs:
           ''')
           anchor='getMenuInflater().inflate(R.menu.vm_creator_toolbar_menu, menu);'
           assert s.count(anchor)==1
+          assert 'current.itemExtra = "";' in s
+          assert 'Windows 11 ARM64 Bottle' in s
           s=s.replace(anchor,anchor+'''
                   if (!modify && MainSettingsManager.ARM64_ARCH.equals(MainSettingsManager.getArch(this)))
-                      menu.add(0, 0x13579, 0, "Run ARM64 ISO").setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS);
+                      menu.add(0, 0x13579, 0, "Create Windows 11 Bottle").setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS);
           ''')
           anchor='int id = item.getItemId();'
           assert s.count(anchor)==1
@@ -204,7 +206,7 @@ jobs:
               private static boolean windows26300(Activity activity) {
                   return MainSettingsManager.ARM64_ARCH.equals(MainSettingsManager.getArch(activity))
                       && vmConfigs.imgCdrom != null
-                      && new File(vmConfigs.imgCdrom).getName().toLowerCase(java.util.Locale.ROOT).contains("26300")
+                      && (new File(vmConfigs.imgCdrom).getName().toLowerCase(java.util.Locale.ROOT).contains("26300") || new File(vmConfigs.imgCdrom).getName().equals("easy-installer.iso"))
                       && vmConfigs.itemExtra.trim().isEmpty();
               }''')
           rep('        extraParams = machineParams + inputDevicesParams', '''        if (windows26300(activity)) {
@@ -281,6 +283,6 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: OS-Vision-Hybrid-Performance-debug
+          name: OS-Vision-Windows11-ARM64-Bottle-debug
           path: vectras/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
