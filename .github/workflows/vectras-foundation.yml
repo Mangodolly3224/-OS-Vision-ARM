@@ -208,7 +208,7 @@ jobs:
                       && vmConfigs.itemExtra.trim().isEmpty();
               }''')
           rep('        extraParams = machineParams + inputDevicesParams', '''        if (windows26300(activity)) {
-                  machineParams = "-M virt,gic-version=3,virtualization=off,highmem=off ";
+                  machineParams = "-M virt,gic-version=3,virtualization=off,highmem=on ";
                   cpuParams = "-cpu max,pauth-impdef=on -smp 4 ";
                   memoryParams = "-m 4096 ";
                   graphicsParams = " -device VGA";
@@ -241,6 +241,7 @@ jobs:
           assert args[args.index('-cpu')+1]=='max,pauth-impdef=on',args
           assert 'usb-tablet' in args and 'usb-tablet-cpu' not in args,args
           assert args[args.index('-m')+1]=='4096',args
+          assert 'highmem=on' in args[args.index('-M')+1],args
           print('Windows profile argument regression test passed:',args)
           PY
           git diff --check
@@ -269,6 +270,6 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: OS-Vision-Hybrid-Recovery-debug
+          name: OS-Vision-Hybrid-Recovery-Hotfix-debug
           path: vectras/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
