@@ -208,7 +208,7 @@ jobs:
                       && vmConfigs.itemExtra.trim().isEmpty();
               }''')
           rep('        extraParams = machineParams + inputDevicesParams', '''        if (windows26300(activity)) {
-                  machineParams = "-M virt,gic-version=3,virtualization=off ";
+                  machineParams = "-M virt,gic-version=3,virtualization=off,highmem=off ";
                   cpuParams = "-cpu max,pauth-impdef=on -smp 4 ";
                   memoryParams = "-m 4096 ";
                   graphicsParams = " -device VGA";
@@ -220,18 +220,18 @@ jobs:
               }
               extraParams = machineParams + inputDevicesParams''')
           rep('                params.add(hdd0);\n            }\n\n            if (!vmConfigs.hd1', '''                if (windows26300(activity)) {
-                      hdd0 = "-drive if=none,id=winarmdisk,format=qcow2,file='" + img + "' -device nvme,drive=winarmdisk,serial=OSVISION,bootindex=2";
+                      hdd0 = "-drive if=none,id=winarmdisk,format=qcow2,file='" + img + "' -device nvme,drive=winarmdisk,serial=OSVISION,bootindex=1";
                   }
                   params.add(hdd0);
               }
 
               if (!vmConfigs.hd1''')
           rep('                params.add(cdrom);','''                if (windows26300(activity)) {
-                      cdrom = " -device qemu-xhci,id=usbopticaldiscreader0 -device usb-storage,bus=usbopticaldiscreader0.0,drive=cdromdrive0,removable=on,bootindex=1 -drive if=none,id=cdromdrive0,format=raw,media=cdrom,readonly=on,file='" + vmConfigs.imgCdrom + "'";
+                      cdrom = " -device qemu-xhci,id=usbopticaldiscreader0 -device usb-storage,bus=usbopticaldiscreader0.0,drive=cdromdrive0,removable=on,bootindex=2 -drive if=none,id=cdromdrive0,format=raw,media=cdrom,readonly=on,file='" + vmConfigs.imgCdrom + "'";
                   }
                   params.add(cdrom);''')
           p.write_text(s)
-          assert 'serial=OSVISION,bootindex=2' in s
+          assert 'serial=OSVISION,bootindex=1' in s
           assert 'graphicsParams = " -device VGA"' in s
           import shlex, re
           names=['machineParams','inputDevicesParams','cpuParams','memoryParams','bootParams','graphicsParams','networkParams','soundParams','accelParams']
@@ -269,6 +269,6 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: OS-Vision-Hybrid-Windows26300-debug
+          name: OS-Vision-Hybrid-Recovery-debug
           path: vectras/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
