@@ -216,7 +216,7 @@ jobs:
                   soundParams = "";
                   accelParams = " -accel tcg,thread=multi";
                   bootParams = "";
-                  inputDevicesParams = " -usb -device usb-kbd -device usb-tablet";
+                  inputDevicesParams = " -usb -device usb-kbd -device usb-tablet ";
               }
               extraParams = machineParams + inputDevicesParams''')
           rep('                params.add(hdd0);\n            }\n\n            if (!vmConfigs.hd1', '''                if (windows26300(activity)) {
@@ -233,6 +233,15 @@ jobs:
           p.write_text(s)
           assert 'serial=OSVISION,bootindex=2' in s
           assert 'graphicsParams = " -device VGA"' in s
+          import shlex, re
+          names=['machineParams','inputDevicesParams','cpuParams','memoryParams','bootParams','graphicsParams','networkParams','soundParams','accelParams']
+          profile=s.split('if (windows26300(activity)) {',1)[1].split('}',1)[0]
+          values=dict(re.findall(r'(\w+Params) = "([^"]*)";',profile))
+          args=shlex.split(''.join(values[n] for n in names))
+          assert args[args.index('-cpu')+1]=='max,pauth-impdef=on',args
+          assert 'usb-tablet' in args and 'usb-tablet-cpu' not in args,args
+          assert args[args.index('-m')+1]=='4096',args
+          print('Windows profile argument regression test passed:',args)
           PY
           git diff --check
       - name: Preserve upstream license and source
