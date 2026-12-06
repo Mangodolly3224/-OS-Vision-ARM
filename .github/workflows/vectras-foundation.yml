@@ -189,6 +189,52 @@ jobs:
           p.write_text(s)
           PY
           git diff --check
+      - name: Add Windows ARM64 26300 compatibility profile
+        working-directory: vectras
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('app/src/main/java/com/vectras/vm/StartVM.java')
+          s=p.read_text()
+          def rep(a,b):
+              global s
+              assert s.count(a)==1,(a,s.count(a))
+              s=s.replace(a,b)
+          rep('    private static DataMainRoms vmConfigs;', '''    private static DataMainRoms vmConfigs;
+              private static boolean windows26300(Activity activity) {
+                  return MainSettingsManager.ARM64_ARCH.equals(MainSettingsManager.getArch(activity))
+                      && vmConfigs.imgCdrom != null
+                      && new File(vmConfigs.imgCdrom).getName().toLowerCase(java.util.Locale.ROOT).contains("26300")
+                      && vmConfigs.itemExtra.trim().isEmpty();
+              }''')
+          rep('        extraParams = machineParams + inputDevicesParams', '''        if (windows26300(activity)) {
+                  machineParams = "-M virt,gic-version=3,virtualization=off ";
+                  cpuParams = "-cpu max,pauth-impdef=on -smp 4 ";
+                  memoryParams = "-m 4096 ";
+                  graphicsParams = " -device VGA";
+                  networkParams = " -nic none";
+                  soundParams = "";
+                  accelParams = " -accel tcg,thread=multi";
+                  bootParams = "";
+                  inputDevicesParams = " -usb -device usb-kbd -device usb-tablet";
+              }
+              extraParams = machineParams + inputDevicesParams''')
+          rep('                params.add(hdd0);\n            }\n\n            if (!vmConfigs.hd1', '''                if (windows26300(activity)) {
+                      hdd0 = "-drive if=none,id=winarmdisk,format=qcow2,file='" + img + "' -device nvme,drive=winarmdisk,serial=OSVISION,bootindex=2";
+                  }
+                  params.add(hdd0);
+              }
+
+              if (!vmConfigs.hd1''')
+          rep('                params.add(cdrom);','''                if (windows26300(activity)) {
+                      cdrom = " -device qemu-xhci,id=usbopticaldiscreader0 -device usb-storage,bus=usbopticaldiscreader0.0,drive=cdromdrive0,removable=on,bootindex=1 -drive if=none,id=cdromdrive0,format=raw,media=cdrom,readonly=on,file='" + vmConfigs.imgCdrom + "'";
+                  }
+                  params.add(cdrom);''')
+          p.write_text(s)
+          assert 'serial=OSVISION,bootindex=2' in s
+          assert 'graphicsParams = " -device VGA"' in s
+          PY
+          git diff --check
       - name: Preserve upstream license and source
         run: |
           test -f vectras/LICENSE
@@ -214,6 +260,6 @@ jobs:
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: OS-Vision-Hybrid-EasyISO-debug
+          name: OS-Vision-Hybrid-Windows26300-debug
           path: vectras/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
